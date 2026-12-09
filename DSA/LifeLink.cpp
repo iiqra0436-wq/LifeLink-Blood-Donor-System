@@ -1,4 +1,5 @@
 #include <iostream>
+#include<string>
 using namespace std;
 
 class Donor
@@ -74,9 +75,63 @@ public:
     }
 };
 
+class HistoryNode
+{
+public:
+    string action;
+    HistoryNode* next;
+
+    HistoryNode(string a)
+    {
+        action = a;
+        next = NULL;
+    }
+};
+
+class HistoryStack
+{
+private:
+    HistoryNode* top;
+
+public:
+    HistoryStack()
+    {
+        top = NULL;
+    }
+
+    void push(string action)
+    {
+        HistoryNode* newNode = new HistoryNode(action);
+
+        newNode->next = top;
+        top = newNode;
+    }
+
+    void displayHistory()
+    {
+        if(top == NULL)
+        {
+            cout << "\nNo History Available.\n";
+            return;
+        }
+
+        cout << "\n===== HISTORY =====\n";
+
+        HistoryNode* temp = top;
+
+        while(temp != NULL)
+        {
+            cout << temp->action << endl;
+            temp = temp->next;
+        }
+    }
+};
+
 int main()
 {
     DonorList donors;
+    HistoryStack history;
+
     int choice;
 
     do
@@ -84,8 +139,10 @@ int main()
         cout << "\n===== LifeLink =====\n";
         cout << "1. Register Donor\n";
         cout << "2. View Donors\n";
-        cout << "3. Exit\n";
+        cout << "3. View History\n";
+        cout << "4. Exit\n";
         cout << "Enter Choice: ";
+
         cin >> choice;
 
         switch(choice)
@@ -96,20 +153,23 @@ int main()
                 string name;
                 string bloodGroup;
                 string location;
+cout << "\nEnter Donor ID: ";
+cin >> id;
 
-                cout << "\nEnter Donor ID: ";
-                cin >> id;
+cin.ignore();
 
-                cout << "Enter Name: ";
-                cin >> name;
+cout << "Enter Name: ";
+getline(cin, name);
 
-                cout << "Enter Blood Group: ";
-                cin >> bloodGroup;
+cout << "Enter Blood Group: ";
+getline(cin, bloodGroup);
 
-                cout << "Enter Location: ";
-                cin >> location;
+cout << "Enter Location: ";
+getline(cin, location);
 
                 donors.addDonor(id, name, bloodGroup, location);
+
+                history.push("Donor Registered: " + name);
 
                 cout << "\nDonor Registered Successfully!\n";
                 break;
@@ -120,6 +180,10 @@ int main()
                 break;
 
             case 3:
+                history.displayHistory();
+                break;
+
+            case 4:
                 cout << "\nThank you for using LifeLink.\n";
                 break;
 
@@ -127,7 +191,7 @@ int main()
                 cout << "\nInvalid Choice!\n";
         }
 
-    } while(choice != 3);
+    } while(choice != 4);
 
     return 0;
 }
