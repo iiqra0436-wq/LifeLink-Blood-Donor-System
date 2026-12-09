@@ -127,11 +127,82 @@ public:
     }
 };
 
+class RequestNode
+{
+public:
+    int requestID;
+    string bloodGroup;
+    RequestNode* next;
+
+    RequestNode(int id, string bg)
+    {
+        requestID = id;
+        bloodGroup = bg;
+        next = NULL;
+    }
+};
+
+class RequestQueue
+{
+private:
+    RequestNode* front;
+    RequestNode* rear;
+
+public:
+    RequestQueue()
+    {
+        front = rear = NULL;
+    }
+
+    void enqueue(int id, string bg)
+    {
+        RequestNode* newNode = new RequestNode(id, bg);
+
+        if(front == NULL)
+        {
+            front = rear = newNode;
+            return;
+        }
+
+        rear->next = newNode;
+        rear = newNode;
+    }
+
+    void displayRequests()
+    {
+        if(front == NULL)
+        {
+            cout << "\nNo Blood Requests Available.\n";
+            return;
+        }
+
+        RequestNode* temp = front;
+
+        cout << "\n===== BLOOD REQUESTS =====\n";
+
+        while(temp != NULL)
+        {
+            cout << "Request ID: "
+                 << temp->requestID
+                 << endl;
+
+            cout << "Blood Group: "
+                 << temp->bloodGroup
+                 << endl;
+
+            cout << "-------------------\n";
+
+            temp = temp->next;
+        }
+    }
+};
+
 int main()
 {
     DonorList donors;
     HistoryStack history;
-
+    RequestQueue requests;
+    
     int choice;
 
     do
@@ -140,7 +211,8 @@ int main()
         cout << "1. Register Donor\n";
         cout << "2. View Donors\n";
         cout << "3. View History\n";
-        cout << "4. Exit\n";
+        cout << "4. View Blood Requests\n";
+        cout << "5. Exit\n";
         cout << "Enter Choice: ";
 
         cin >> choice;
@@ -184,6 +256,10 @@ getline(cin, location);
                 break;
 
             case 4:
+                requests.displayRequests();
+                break;
+
+            case 5:
                 cout << "\nThank you for using LifeLink.\n";
                 break;
 
@@ -191,7 +267,7 @@ getline(cin, location);
                 cout << "\nInvalid Choice!\n";
         }
 
-    } while(choice != 4);
+    } while(choice != 5);
 
     return 0;
 }
