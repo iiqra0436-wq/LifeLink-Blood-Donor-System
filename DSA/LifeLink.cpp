@@ -1,5 +1,5 @@
 #include <iostream>
-#include<string>
+#include <string>
 using namespace std;
 
 class Donor
@@ -182,15 +182,13 @@ public:
 
         while(temp != NULL)
         {
-            cout << "Request ID: "
-                 << temp->requestID
-                 << endl;
+            cout << "\nRequest ID: "
+                 << temp->requestID;
 
-            cout << "Blood Group: "
-                 << temp->bloodGroup
-                 << endl;
+            cout << "\nBlood Group: "
+                 << temp->bloodGroup;
 
-            cout << "-------------------\n";
+            cout << "\n-------------------\n";
 
             temp = temp->next;
         }
@@ -202,7 +200,7 @@ int main()
     DonorList donors;
     HistoryStack history;
     RequestQueue requests;
-    
+
     int choice;
 
     do
@@ -210,9 +208,10 @@ int main()
         cout << "\n===== LifeLink =====\n";
         cout << "1. Register Donor\n";
         cout << "2. View Donors\n";
-        cout << "3. View History\n";
-        cout << "4. View Blood Requests\n";
-        cout << "5. Exit\n";
+        cout << "3. Create Blood Request\n";
+        cout << "4. View History\n";
+        cout << "5. View Blood Requests\n";
+        cout << "6. Exit\n";
         cout << "Enter Choice: ";
 
         cin >> choice;
@@ -225,19 +224,20 @@ int main()
                 string name;
                 string bloodGroup;
                 string location;
-cout << "\nEnter Donor ID: ";
-cin >> id;
 
-cin.ignore();
+                cout << "\nEnter Donor ID: ";
+                cin >> id;
 
-cout << "Enter Name: ";
-getline(cin, name);
+                cin.ignore();
 
-cout << "Enter Blood Group: ";
-getline(cin, bloodGroup);
+                cout << "Enter Name: ";
+                getline(cin, name);
 
-cout << "Enter Location: ";
-getline(cin, location);
+                cout << "Enter Blood Group: ";
+                getline(cin, bloodGroup);
+
+                cout << "Enter Location: ";
+                getline(cin, location);
 
                 donors.addDonor(id, name, bloodGroup, location);
 
@@ -252,14 +252,35 @@ getline(cin, location);
                 break;
 
             case 3:
+            {
+                int requestID;
+                string bloodGroup;
+
+                cout << "\nEnter Request ID: ";
+                cin >> requestID;
+
+                cin.ignore();
+
+                cout << "Enter Required Blood Group: ";
+                getline(cin, bloodGroup);
+
+                requests.enqueue(requestID, bloodGroup);
+
+                history.push("Blood Request Created");
+
+                cout << "\nBlood Request Added Successfully!\n";
+                break;
+            }
+
+            case 4:
                 history.displayHistory();
                 break;
 
-            case 4:
+            case 5:
                 requests.displayRequests();
                 break;
 
-            case 5:
+            case 6:
                 cout << "\nThank you for using LifeLink.\n";
                 break;
 
@@ -267,7 +288,7 @@ getline(cin, location);
                 cout << "\nInvalid Choice!\n";
         }
 
-    } while(choice != 5);
+    } while(choice != 6);
 
     return 0;
 }
