@@ -194,15 +194,77 @@ public:
         }
     }
 };
+class BSTNode
+{
+public:
+    string bloodGroup;
+    BSTNode* left;
+    BSTNode* right;
 
+    BSTNode(string bg)
+    {
+        bloodGroup = bg;
+        left = NULL;
+        right = NULL;
+    }
+};
+
+class BloodGroupBST
+{
+private:
+    BSTNode* root;
+
+    BSTNode* insert(BSTNode* node, string bloodGroup)
+    {
+        if(node == NULL)
+            return new BSTNode(bloodGroup);
+
+        if(bloodGroup < node->bloodGroup)
+            node->left = insert(node->left, bloodGroup);
+
+        else if(bloodGroup > node->bloodGroup)
+            node->right = insert(node->right, bloodGroup);
+
+        return node;
+    }
+
+    bool search(BSTNode* node, string bloodGroup)
+    {
+        if(node == NULL)
+            return false;
+
+        if(node->bloodGroup == bloodGroup)
+            return true;
+
+        if(bloodGroup < node->bloodGroup)
+            return search(node->left, bloodGroup);
+
+        return search(node->right, bloodGroup);
+    }
+
+public:
+    BloodGroupBST()
+    {
+        root = NULL;
+    }
+
+    void insertBloodGroup(string bloodGroup)
+    {
+        root = insert(root, bloodGroup);
+    }
+
+    bool searchBloodGroup(string bloodGroup)
+    {
+        return search(root, bloodGroup);
+    }
+};
 int main()
 {
     DonorList donors;
     HistoryStack history;
     RequestQueue requests;
-
+   BloodGroupBST bst;
     int choice;
-
     do
     {
         cout << "\n===== LifeLink =====\n";
@@ -211,11 +273,10 @@ int main()
         cout << "3. Create Blood Request\n";
         cout << "4. View History\n";
         cout << "5. View Blood Requests\n";
-        cout << "6. Exit\n";
+        cout << "6. Search Blood Group\n";
+        cout << "7. Exit\n";
         cout << "Enter Choice: ";
-
         cin >> choice;
-
         switch(choice)
         {
             case 1:
@@ -240,7 +301,7 @@ int main()
                 getline(cin, location);
 
                 donors.addDonor(id, name, bloodGroup, location);
-
+                bst.insertBloodGroup(bloodGroup);
                 history.push("Donor Registered: " + name);
 
                 cout << "\nDonor Registered Successfully!\n";
@@ -279,16 +340,31 @@ int main()
             case 5:
                 requests.displayRequests();
                 break;
+ case 6:
+{
+    string searchGroup;
 
-            case 6:
-                cout << "\nThank you for using LifeLink.\n";
-                break;
+    cin.ignore();
 
-            default:
-                cout << "\nInvalid Choice!\n";
+    cout << "\nEnter Blood Group to Search: ";
+    getline(cin, searchGroup);
+
+    if(bst.searchBloodGroup(searchGroup))
+    {
+        cout << "\nBlood Group Found!\n";
+    }
+    else
+    {
+        cout << "\nBlood Group Not Found!\n";
+    }
+    break;
+}
+           case 7:
+    cout << "\nThank you for using LifeLink.\n";
+    break;
+               
         }
-
-    } while(choice != 6);
+    } while(choice != 7);
 
     return 0;
 }
