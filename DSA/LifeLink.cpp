@@ -258,13 +258,153 @@ public:
         return search(root, bloodGroup);
     }
 };
+class Graph
+{
+private:
+    int adjMatrix[10][10];
+    string locations[10];
+    int locationCount;
+
+public:
+    Graph()
+    {
+        locationCount = 0;
+
+        for(int i = 0; i < 10; i++)
+        {
+            for(int j = 0; j < 10; j++)
+            {
+                adjMatrix[i][j] = 0;
+            }
+        }
+    }
+
+    void addLocation(string location)
+    {
+        locations[locationCount++] = location;
+    }
+
+    int getIndex(string location)
+    {
+        for(int i = 0; i < locationCount; i++)
+        {
+            if(locations[i] == location)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    void addEdge(string source, string destination, int distance)
+    {
+        int i = getIndex(source);
+        int j = getIndex(destination);
+
+        if(i != -1 && j != -1)
+        {
+            adjMatrix[i][j] = distance;
+            adjMatrix[j][i] = distance;
+        }
+    }
+
+    void displayGraph()
+    {
+        cout << "\n===== LOCATION GRAPH =====\n";
+
+        for(int i = 0; i < locationCount; i++)
+        {
+            cout << locations[i] << " -> ";
+
+            for(int j = 0; j < locationCount; j++)
+            {
+                if(adjMatrix[i][j] != 0)
+                {
+                    cout << locations[j]
+                         << "("
+                         << adjMatrix[i][j]
+                         << " km) ";
+                }
+            }
+
+            cout << endl;
+        }
+    }
+    void dijkstra(string source)
+{
+    int sourceIndex = getIndex(source);
+
+    if(sourceIndex == -1)
+    {
+        cout << "Location Not Found!\n";
+        return;
+    }
+
+    int distance[10];
+    bool visited[10];
+
+    for(int i = 0; i < locationCount; i++)
+    {
+        distance[i] = 9999;
+        visited[i] = false;
+    }
+
+    distance[sourceIndex] = 0;
+
+    for(int count = 0; count < locationCount - 1; count++)
+    {
+        int minDistance = 9999;
+        int u = -1;
+
+        for(int i = 0; i < locationCount; i++)
+        {
+            if(!visited[i] && distance[i] < minDistance)
+            {
+                minDistance = distance[i];
+                u = i;
+            }
+        }
+
+        visited[u] = true;
+
+        for(int v = 0; v < locationCount; v++)
+        {
+            if(adjMatrix[u][v] != 0 &&
+               !visited[v] &&
+               distance[u] + adjMatrix[u][v] < distance[v])
+            {
+                distance[v] = distance[u] + adjMatrix[u][v];
+            }
+        }
+    }
+
+    cout << "\n===== SHORTEST DISTANCES =====\n";
+
+    for(int i = 0; i < locationCount; i++)
+    {
+        cout << source << " -> "<< locations[i]<< " = "<< distance[i]   << " km" << endl;
+    }
+}
+};
+
 int main()
 {
     DonorList donors;
     HistoryStack history;
     RequestQueue requests;
    BloodGroupBST bst;
+   Graph graph;
     int choice;
+    graph.addLocation("H-8");
+graph.addLocation("I-8");
+graph.addLocation("G-8");
+graph.addLocation("F-10");
+graph.addLocation("Rawalpindi");
+graph.addEdge("H-8", "I-8", 3);
+graph.addEdge("H-8", "G-8", 5);
+graph.addEdge("G-8", "F-10", 4);
+graph.addEdge("I-8", "Rawalpindi", 6);
     do
     {
         cout << "\n===== LifeLink =====\n";
@@ -274,7 +414,10 @@ int main()
         cout << "4. View History\n";
         cout << "5. View Blood Requests\n";
         cout << "6. Search Blood Group\n";
-        cout << "7. Exit\n";
+       cout << "6. Search Blood Group\n";
+cout << "7. View Graph\n";
+cout << "8. Run Dijkstra\n";
+cout << "9. Exit\n";
         cout << "Enter Choice: ";
         cin >> choice;
         switch(choice)
@@ -359,12 +502,28 @@ int main()
     }
     break;
 }
-           case 7:
+case 7:
+    graph.displayGraph();
+    break;
+           case 9:
     cout << "\nThank you for using LifeLink.\n";
     break;
-               
+        case 8:
+{
+    string source;
+
+    cin.ignore();
+
+    cout << "\nEnter Source Location: ";
+    getline(cin, source);
+
+    graph.dijkstra(source);
+
+    break;
+}       
         }
-    } while(choice != 7);
+        
+    } while(choice != 9);
 
     return 0;
 }
