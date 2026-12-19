@@ -1,309 +1,329 @@
 #include <iostream>
 #include <string>
+#include <fstream>
+#include <sstream>
+#include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
-#include <cstdint>
+#include "../sqlite/sqlite3.h"
 
 using namespace std;
 
-const int BLOOD_GROUP_COUNT = 8;
-const int PAGE_SIZE = 3;
-const string BLOOD_GROUPS[BLOOD_GROUP_COUNT] = {
-    "O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"
-};
-
-int bloodGroupIndex(const string& group)
+string trim(string s)
 {
-    for(int i = 0; i < BLOOD_GROUP_COUNT; ++i)
-        if(BLOOD_GROUPS[i] == group)
-            return i;
-    return -1;
+    int start = 0;
+    int end = (int)s.length() - 1;
+    while (start <= end && isspace((unsigned char)s[start])) start++;
+    while (end >= start && isspace((unsigned char)s[end])) end--;
+    if (start > end) return "";
+    return s.substr(start, end - start + 1);
 }
 
-bool validBloodGroup(const string& group)
+string upper(string s)
 {
-    return bloodGroupIndex(group) != -1;
+    for (int i = 0; i < (int)s.length(); i++)
+        s[i] = (char)toupper((unsigned char)s[i]);
+    return s;
 }
 
-bool readPositiveInt(const string& prompt, int& value, bool allowZero = false)
+bool readText(string message, string& value)
 {
-    string input;
-    while(true)
-    {
-        cout << prompt;
-        if(!getline(cin, input))
-            return false;
-
-        int number = 0;
-        bool valid = !input.empty();
-        for(size_t i = 0; i < input.length(); ++i)
-        {
-            if(input[i] < '0' || input[i] > '9' ||
-               number > (1000000 - (input[i] - '0')) / 10)
-            {
-                valid = false;
-                break;
-            }
-            number = number * 10 + (input[i] - '0');
-        }
-
-        if(valid && ((allowZero && number >= 0) ||
-                     (!allowZero && number > 0)))
-        {
-            value = number;
-            return true;
-        }
-        cout << "Enter a valid " << (allowZero ? "non-negative" : "positive")
-             << " number.\n";
-    }
-}
-
-bool readLine(const string& prompt, string& value)
-{
-    cout << prompt;
-    if(!getline(cin, value))
-        return false;
+    cout << message;
+    if (!getline(cin, value)) return false;
+    value = trim(value);
     return true;
 }
 
-string escapeJson(const string& value)
+bool readNumber(string message, int& value, bool allowZero = false)
 {
-    string escaped;
-    for(size_t i = 0; i < value.length(); ++i)
+    string input;
+    while (readText(message, input))
     {
-        unsigned char character = static_cast<unsigned char>(value[i]);
-        if(character == '"' || character == '\\')
+        bool valid = !input.empty();
+        int number = 0;
+        for (char c : input)
         {
-            escaped += '\\';
-            escaped += static_cast<char>(character);
+            if (c < '0' || c > '9') { valid = false; break; }
+            int digit = c - '0';
+            if (number > (1000000 - digit) / 10) { valid = false; break; }
+            number = number * 10 + digit;
         }
-        else if(character == '\n')
-            escaped += "\\n";
-        else if(character == '\r')
-            escaped += "\\r";
-        else if(character == '\t')
-            escaped += "\\t";
-        else if(character < 0x20)
-            escaped += ' ';
-        else
-            escaped += static_cast<char>(character);
+        if (valid && (allowZero || number > 0)) { value = number; return true; }
+        cout << "Invalid number. Try again.\n";
     }
-    return escaped;
+    return false;
 }
 
-struct DonationNode
+const string GROUPS[8] = {"O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"};
+
+bool validGroup(string group)
 {
+    for (int i = 0; i < 8; i++)
+        if (GROUPS[i] == group) return true;
+    return false;
+}
+
+bool compatible(string donor, string patient)
+{
+    if (!validGroup(donor) || !validGroup(patient)) return false;
+    if (donor.back() == '+' && patient.back() == '-') return false;
+    string d = donor.substr(0, donor.length() - 1);
+    string p = patient.substr(0, patient.length() - 1);
+    if (d == "O") return true;
+    if (d == "A") return p == "A" || p == "AB";
+    if (d == "B") return p == "B" || p == "AB";
+    return p == "AB";
+}
+
+string region(string location)
+{
+    return upper(location) == "RAWALPINDI" ? "Rawalpindi" : "Islamabad";
+}
+
+bool validDate(string date)
+{
+    if (date.length() != 10 || date[4] != '-' || date[7] != '-') return false;
+    for (int i = 0; i < 10; i++)
+    {
+        if (i == 4 || i == 7) continue;
+        if (!isdigit((unsigned char)date[i])) return false;
+    }
+    int year = stoi(date.substr(0, 4));
+    int month = stoi(date.substr(5, 2));
+    int day = stoi(date.substr(8, 2));
+    if (year < 1900 || month < 1 || month > 12) return false;
+    int days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    bool leap = year % 400 == 0 || (year % 4 == 0 && year % 100 != 0);
+    if (leap) days[1] = 29;
+    return day >= 1 && day <= days[month - 1];
+}
+
+int daysBetween(string date)
+{
+    if (!validDate(date)) return -1;
+    tm donation = {};
+    donation.tm_year = stoi(date.substr(0, 4)) - 1900;
+    donation.tm_mon = stoi(date.substr(5, 2)) - 1;
+    donation.tm_mday = stoi(date.substr(8, 2));
+    donation.tm_hour = 12;
+    donation.tm_isdst = -1;
+    time_t donationTime = mktime(&donation);
+    time_t currentTime = time(NULL);
+    if (donationTime == (time_t)-1 || donationTime > currentTime) return -1;
+    return (int)(difftime(currentTime, donationTime) / 86400);
+}
+
+string escapeJson(string s)
+{
+    string result;
+    for (unsigned char c : s)
+    {
+        if (c == '"' || c == '\\') { result += '\\'; result += (char)c; }
+        else if (c == '\n') result += "\\n";
+        else if (c == '\r') result += "\\r";
+        else if (c == '\t') result += "\\t";
+        else if (c < 32) result += '?';
+        else result += (char)c;
+    }
+    return result;
+}
+
+class Database
+{
+private:
+    sqlite3* db;
+
+public:
+    Database() { db = NULL; }
+    ~Database() { if (db != NULL) sqlite3_close(db); }
+
+    bool connect(string path = "../database/lifelink.db", bool quiet = false)
+    {
+        if (sqlite3_open(path.c_str(), &db) != SQLITE_OK)
+        {
+            cerr << "Database connection failed.\n";
+            return false;
+        }
+        sqlite3_exec(db, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
+        sqlite3_busy_timeout(db, 5000);
+
+        sqlite3_stmt* st = NULL;
+        bool ok = sqlite3_prepare_v2(db, "SELECT donor_id FROM Donors LIMIT 1",
+                                     -1, &st, NULL) == SQLITE_OK;
+        if (st) sqlite3_finalize(st);
+        if (!ok)
+        {
+            cerr << "Missing tables. Run database/schema.sql first.\n";
+            return false;
+        }
+        if (!quiet) cout << "Database connected successfully!\n";
+        return true;
+    }
+
+    bool execute(string query)
+    {
+        char* error = NULL;
+        int result = sqlite3_exec(db, query.c_str(), NULL, NULL, &error);
+        if (result != SQLITE_OK)
+        {
+            cerr << "SQLite Error: " << (error ? error : "Unknown") << endl;
+            sqlite3_free(error);
+            return false;
+        }
+        return true;
+    }
+
+    bool prepare(string query, sqlite3_stmt*& statement)
+    {
+        statement = NULL;
+        if (sqlite3_prepare_v2(db, query.c_str(), -1, &statement, NULL) == SQLITE_OK)
+            return true;
+        cerr << "SQLite Error: " << sqlite3_errmsg(db) << endl;
+        return false;
+    }
+};
+
+void bindText(sqlite3_stmt* statement, int index, string value)
+{
+    sqlite3_bind_text(statement, index, value.c_str(), -1, SQLITE_TRANSIENT);
+}
+
+string columnText(sqlite3_stmt* statement, int index)
+{
+    const unsigned char* value = sqlite3_column_text(statement, index);
+    return value ? (const char*)value : "";
+}
+
+class DonationNode
+{
+public:
     string date;
     DonationNode* previous;
     DonationNode* next;
-
-    DonationNode(const string& donationDate)
-        : date(donationDate), previous(NULL), next(NULL) {}
+    DonationNode(string d) { date = d; previous = NULL; next = NULL; }
 };
 
-struct Donor
+class Donor
 {
+public:
     int id;
-    string name;
-    string bloodGroup;
-    string district;
-    string contact;
     int daysSinceDonation;
-    bool hasDonated;
-    bool available;
-    DonationNode* donationsHead;
-    DonationNode* donationsTail;
+    string name, bloodGroup, location, contact;
+    bool available, hasDonated;
+    DonationNode* donationHead;
+    DonationNode* donationTail;
     Donor* next;
 
-    Donor(int donorId, const string& donorName, const string& group,
-          const string& donorDistrict, const string& donorContact, int days)
-        : id(donorId), name(donorName), bloodGroup(group),
-          district(donorDistrict), contact(donorContact),
-          daysSinceDonation(days), hasDonated(days >= 0), available(true), donationsHead(NULL),
-          donationsTail(NULL), next(NULL) {}
+    Donor(int i, string n, string bg, string loc, string c, int days)
+    {
+        id = i; name = n; bloodGroup = bg; location = loc; contact = c;
+        daysSinceDonation = days;
+        hasDonated = days >= 0;
+        available = true;
+        donationHead = NULL; donationTail = NULL; next = NULL;
+    }
 
     ~Donor()
     {
-        while(donationsHead != NULL)
+        while (donationHead != NULL)
         {
-            DonationNode* current = donationsHead;
-            donationsHead = donationsHead->next;
-            delete current;
+            DonationNode* temp = donationHead;
+            donationHead = donationHead->next;
+            delete temp;
         }
     }
 
-    void addDonation(const string& date)
+    void addDonation(string date)
     {
-        DonationNode* entry = new DonationNode(date);
-        entry->previous = donationsTail;
-        if(donationsTail != NULL)
-            donationsTail->next = entry;
-        else
-            donationsHead = entry;
-        donationsTail = entry;
+        DonationNode* node = new DonationNode(date);
+        node->previous = donationTail;
+        if (donationTail != NULL) donationTail->next = node;
+        else donationHead = node;
+        donationTail = node;
         daysSinceDonation = 0;
         hasDonated = true;
     }
+
+    void display()
+    {
+        cout << "\nID: " << id;
+        cout << "\nName: " << name;
+        cout << "\nBlood Group: " << bloodGroup;
+        cout << "\nLocation: " << location;
+        cout << "\nContact: " << contact;
+        cout << "\nAvailable: " << (available ? "Yes" : "No");
+        cout << "\nDays Since Donation: " << daysSinceDonation;
+        cout << "\n----------------------\n";
+    }
 };
 
-class DonorStore
+class DonorList
 {
 private:
     Donor* head;
     Donor* tail;
 
 public:
-    DonorStore() : head(NULL), tail(NULL) {}
+    DonorList() { head = NULL; tail = NULL; }
 
-    ~DonorStore()
+    ~DonorList()
     {
-        while(head != NULL)
+        while (head != NULL)
         {
-            Donor* current = head;
+            Donor* temp = head;
             head = head->next;
-            delete current;
+            delete temp;
         }
     }
 
-    Donor* find(int id) const
+    Donor* findDonor(int id)
     {
-        for(Donor* current = head; current != NULL; current = current->next)
-            if(current->id == id)
-                return current;
+        for (Donor* t = head; t != NULL; t = t->next)
+            if (t->id == id) return t;
         return NULL;
     }
 
-    bool add(int id, const string& name, const string& group,
-             const string& district, const string& contact, int days)
+    Donor* addDonor(int id, string name, string bg, string location,
+                    string contact, int days)
     {
-        if(find(id) != NULL)
-            return false;
-        Donor* donor = new Donor(id, name, group, district, contact, days);
-        if(tail != NULL)
-            tail->next = donor;
-        else
-            head = donor;
-        tail = donor;
-        return true;
+        if (findDonor(id) != NULL) return NULL;
+        Donor* donor = new Donor(id, name, bg, location, contact, days);
+        if (head == NULL) head = tail = donor;
+        else { tail->next = donor; tail = donor; }
+        return donor;
     }
 
-    Donor* getHead() const { return head; }
+    Donor* getHead() { return head; }
 
-    int count() const
+    void displayDonors()
     {
-        int total = 0;
-        for(Donor* current = head; current != NULL; current = current->next)
-            ++total;
-        return total;
+        if (head == NULL) { cout << "No donors registered.\n"; return; }
+        for (Donor* t = head; t != NULL; t = t->next) t->display();
     }
 
-    void display() const
+    void displayHistory(int id)
     {
-        if(head == NULL)
-        {
-            cout << "\nNo donors registered.\n";
-            return;
-        }
+        Donor* donor = findDonor(id);
+        if (donor == NULL) { cout << "Donor not found.\n"; return; }
+        if (donor->donationHead == NULL) { cout << "No donation history.\n"; return; }
 
-        cout << "\n===== REGISTERED DONORS =====\n";
-        for(Donor* donor = head; donor != NULL; donor = donor->next)
-        {
-            cout << "ID: " << donor->id
-                 << " | Name: " << donor->name
-                 << " | Group: " << donor->bloodGroup
-                 << " | District: " << donor->district
-                 << " | Available: " << (donor->available ? "Yes" : "No")
-                 << " | Days since donation: "
-                 << (donor->hasDonated ? donor->daysSinceDonation : -1)
-                 << '\n';
-        }
-    }
+        cout << "\nOldest First:\n";
+        for (DonationNode* t = donor->donationHead; t != NULL; t = t->next)
+            cout << t->date << endl;
 
-    void displayDonationHistory(int id) const
-    {
-        Donor* donor = find(id);
-        if(donor == NULL)
-        {
-            cout << "Donor not found.\n";
-            return;
-        }
-        if(donor->donationsHead == NULL)
-        {
-            cout << "No donation history recorded.\n";
-            return;
-        }
-
-        cout << "\nDonation history for " << donor->name << " (oldest first):\n";
-        for(DonationNode* item = donor->donationsHead;
-            item != NULL; item = item->next)
-            cout << "  " << item->date << '\n';
-
-        cout << "Newest first:\n";
-        for(DonationNode* item = donor->donationsTail;
-            item != NULL; item = item->previous)
-            cout << "  " << item->date << '\n';
+        cout << "\nNewest First:\n";
+        for (DonationNode* t = donor->donationTail; t != NULL; t = t->previous)
+            cout << t->date << endl;
     }
 };
 
-class CompatibilityTable
+class CandidateNode
 {
-private:
-    bool canDonate[BLOOD_GROUP_COUNT][BLOOD_GROUP_COUNT];
-
 public:
-    CompatibilityTable()
-    {
-        for(int recipient = 0; recipient < BLOOD_GROUP_COUNT; ++recipient)
-            for(int donor = 0; donor < BLOOD_GROUP_COUNT; ++donor)
-                canDonate[recipient][donor] = false;
-
-        const int compatible[][4] = {
-            {0, -1, -1, -1}, // O-
-            {0, 1, -1, -1},  // O+
-            {0, 2, -1, -1},  // A-
-            {0, 1, 2, 3},    // A+
-            {0, 4, -1, -1},  // B-
-            {0, 1, 4, 5},    // B+
-            {0, 2, 4, 6},    // AB-
-            {0, 1, 2, 3}     // AB+; remaining groups added below
-        };
-
-        for(int recipient = 0; recipient < BLOOD_GROUP_COUNT; ++recipient)
-            for(int i = 0; i < 4 && compatible[recipient][i] != -1; ++i)
-                canDonate[recipient][compatible[recipient][i]] = true;
-
-        canDonate[7][4] = true;
-        canDonate[7][5] = true;
-        canDonate[7][6] = true;
-        canDonate[7][7] = true;
-    }
-
-    bool isCompatible(const string& donorGroup, const string& recipientGroup) const
-    {
-        int donor = bloodGroupIndex(donorGroup);
-        int recipient = bloodGroupIndex(recipientGroup);
-        return donor != -1 && recipient != -1 && canDonate[recipient][donor];
-    }
-
-    int compatibleGroups(const string& recipientGroup, string output[]) const
-    {
-        int recipient = bloodGroupIndex(recipientGroup);
-        if(recipient == -1)
-            return 0;
-        int count = 0;
-        for(int donor = 0; donor < BLOOD_GROUP_COUNT; ++donor)
-            if(canDonate[recipient][donor])
-                output[count++] = BLOOD_GROUPS[donor];
-        return count;
-    }
-};
-
-struct CandidateNode
-{
     Donor* donor;
     CandidateNode* next;
-    explicit CandidateNode(Donor* value) : donor(value), next(NULL) {}
+    CandidateNode(Donor* d) { donor = d; next = NULL; }
 };
 
 class CandidateList
@@ -313,551 +333,243 @@ private:
     CandidateNode* tail;
 
 public:
-    CandidateList() : head(NULL), tail(NULL) {}
-    ~CandidateList() { clear(); }
+    CandidateList() { head = tail = NULL; }
 
-    void append(Donor* donor)
+    ~CandidateList()
+    {
+        while (head != NULL)
+        {
+            CandidateNode* temp = head;
+            head = head->next;
+            delete temp;
+        }
+    }
+
+    void add(Donor* donor)
     {
         CandidateNode* node = new CandidateNode(donor);
-        if(tail != NULL)
-            tail->next = node;
-        else
-            head = node;
-        tail = node;
+        if (head == NULL) head = tail = node;
+        else { tail->next = node; tail = node; }
     }
 
-    CandidateNode* getHead() const { return head; }
-
-    void clear()
-    {
-        while(head != NULL)
-        {
-            CandidateNode* current = head;
-            head = head->next;
-            delete current;
-        }
-        tail = NULL;
-    }
+    CandidateNode* getHead() { return head; }
 };
 
-int compareDonorKey(const Donor* donor, const string& group,
-                    const string& district)
+class BSTNode
 {
-    if(donor->bloodGroup < group) return -1;
-    if(donor->bloodGroup > group) return 1;
-    if(donor->district < district) return -1;
-    if(donor->district > district) return 1;
-    return 0;
-}
-
-struct DonorTreeNode
-{
+public:
     Donor* donor;
-    DonorTreeNode* left;
-    DonorTreeNode* right;
-    explicit DonorTreeNode(Donor* value)
-        : donor(value), left(NULL), right(NULL) {}
+    BSTNode* left;
+    BSTNode* right;
+    BSTNode(Donor* d) { donor = d; left = right = NULL; }
 };
 
-class DonorIndex
+class DonorBST
 {
 private:
-    DonorTreeNode* root;
+    BSTNode* root;
 
-    static bool lessKey(const Donor* a, const Donor* b)
-    {
-        if(a->bloodGroup != b->bloodGroup)
-            return a->bloodGroup < b->bloodGroup;
-        if(a->district != b->district)
-            return a->district < b->district;
-        return a->id < b->id;
-    }
+    string key(Donor* donor) { return donor->bloodGroup + "|" + region(donor->location); }
 
-    static DonorTreeNode* insert(DonorTreeNode* node, Donor* donor)
+    BSTNode* insert(BSTNode* node, Donor* donor)
     {
-        if(node == NULL)
-            return new DonorTreeNode(donor);
-        if(lessKey(donor, node->donor))
+        if (node == NULL) return new BSTNode(donor);
+
+        if (key(donor) < key(node->donor) ||
+            (key(donor) == key(node->donor) && donor->id < node->donor->id))
             node->left = insert(node->left, donor);
         else
             node->right = insert(node->right, donor);
+
         return node;
     }
 
-    static void collectRange(DonorTreeNode* node, const string& group,
-                             const string& district, CandidateList& output)
+    void collect(BSTNode* node, string searchKey, CandidateList& candidates)
     {
-        if(node == NULL)
-            return;
-        int comparison = compareDonorKey(node->donor, group, district);
-        if(comparison >= 0)
-            collectRange(node->left, group, district, output);
-        if(comparison == 0)
-            output.append(node->donor);
-        if(comparison <= 0)
-            collectRange(node->right, group, district, output);
+        if (node == NULL) return;
+        string nodeKey = key(node->donor);
+        if (searchKey <= nodeKey) collect(node->left, searchKey, candidates);
+        if (searchKey == nodeKey) candidates.add(node->donor);
+        if (searchKey >= nodeKey) collect(node->right, searchKey, candidates);
     }
 
-    static void clear(DonorTreeNode* node)
+    void clear(BSTNode* node)
     {
-        if(node == NULL)
-            return;
+        if (node == NULL) return;
         clear(node->left);
         clear(node->right);
         delete node;
     }
 
 public:
-    DonorIndex() : root(NULL) {}
-    ~DonorIndex() { clear(root); }
+    DonorBST() { root = NULL; }
+    ~DonorBST() { clear(root); }
 
-    void buildShuffled(const DonorStore& donors)
+    void addDonor(Donor* donor) { root = insert(root, donor); }
+
+    void searchAllLocations(string group, CandidateList& candidates)
     {
-        clear(root);
-        root = NULL;
-
-        int total = donors.count();
-        if(total == 0)
-            return;
-
-        Donor** shuffled = new Donor*[total];
-        int index = 0;
-        for(Donor* donor = donors.getHead(); donor != NULL; donor = donor->next)
-            shuffled[index++] = donor;
-
-        for(int i = total - 1; i > 0; --i)
-        {
-            int j = rand() % (i + 1);
-            Donor* temporary = shuffled[i];
-            shuffled[i] = shuffled[j];
-            shuffled[j] = temporary;
-        }
-
-        for(int i = 0; i < total; ++i)
-            root = insert(root, shuffled[i]);
-        delete[] shuffled;
-    }
-
-    void findGroupAndDistrict(const string& group, const string& district,
-                              CandidateList& output) const
-    {
-        collectRange(root, group, district, output);
+        collect(root, group + "|Islamabad", candidates);
+        collect(root, group + "|Rawalpindi", candidates);
     }
 };
 
-struct RankedTreeNode
+class Graph
 {
-    Donor* donor;
-    int score;
-    bool exactMatch;
-    RankedTreeNode* left;
-    RankedTreeNode* right;
-    RankedTreeNode(Donor* value, int donorScore, bool exact)
-        : donor(value), score(donorScore), exactMatch(exact),
-          left(NULL), right(NULL) {}
-};
+public:
+    static const int MAX = 20;
+    static const int INF = 999999;
 
-struct MatchNode
-{
-    Donor* donor;
-    int score;
-    bool exactMatch;
-    MatchNode* previous;
-    MatchNode* next;
-    MatchNode(Donor* value, int donorScore, bool exact)
-        : donor(value), score(donorScore), exactMatch(exact),
-          previous(NULL), next(NULL) {}
-};
-
-class MatchList
-{
 private:
-    MatchNode* head;
-    MatchNode* tail;
-    MatchNode* pageStart;
-    int pageNumber;
+    int matrix[MAX][MAX];
+    string locations[MAX];
     int count;
 
-    void resetPaging()
-    {
-        pageStart = head;
-        pageNumber = 0;
-    }
-
 public:
-    MatchList() : head(NULL), tail(NULL), pageStart(NULL),
-                  pageNumber(0), count(0) {}
-    ~MatchList() { clear(); }
-
-    void clear()
+    Graph()
     {
-        while(head != NULL)
-        {
-            MatchNode* current = head;
-            head = head->next;
-            delete current;
-        }
-        tail = pageStart = NULL;
-        pageNumber = count = 0;
+        count = 0;
+        for (int i = 0; i < MAX; i++)
+            for (int j = 0; j < MAX; j++) matrix[i][j] = 0;
     }
 
-    void append(Donor* donor, int score, bool exactMatch)
+    int getIndex(string location)
     {
-        MatchNode* node = new MatchNode(donor, score, exactMatch);
-        node->previous = tail;
-        if(tail != NULL)
-            tail->next = node;
-        else
-            head = node;
-        tail = node;
-        ++count;
-        if(count == 1)
-            resetPaging();
+        location = upper(trim(location));
+        for (int i = 0; i < count; i++)
+            if (upper(locations[i]) == location) return i;
+        return -1;
     }
 
-    int size() const { return count; }
-    MatchNode* getHead() const { return head; }
-    bool containsDonor(int donorId) const
+    void addLocation(string location)
     {
-        for(MatchNode* item = head; item != NULL; item = item->next)
-            if(item->donor->id == donorId)
-                return true;
-        return false;
+        if (count >= MAX || getIndex(location) != -1) return;
+        locations[count++] = location;
     }
 
-    void displayPage() const
+    string getLocation(int index)
     {
-        if(pageStart == NULL)
-        {
-            cout << "\nNo eligible matching donors.\n";
-            return;
-        }
-
-        cout << "\n===== MATCHES (page " << pageNumber + 1 << ") =====\n";
-        MatchNode* current = pageStart;
-        for(int i = 0; i < PAGE_SIZE && current != NULL; ++i)
-        {
-            cout << "ID: " << current->donor->id
-                 << " | Name: " << current->donor->name
-                 << " | Group: " << current->donor->bloodGroup
-                 << " | District: " << current->donor->district
-                 << " | Score: " << current->score
-                 << " | Match: "
-                 << (current->exactMatch ? "exact group" : "compatible group")
-                 << " | Days since donation: "
-                 << (current->donor->hasDonated
-                     ? current->donor->daysSinceDonation : -1)
-                 << '\n';
-            current = current->next;
-        }
-        cout << "Total matches: " << count << '\n';
+        if (index < 0 || index >= count) return "";
+        return locations[index];
     }
 
-    void writeJson(int requestId) const
+    void addEdge(string source, string destination, int distance)
     {
-        cout << "{\"requestId\":" << requestId << ",\"matches\":[";
-        MatchNode* current = head;
-        bool first = true;
-        while(current != NULL)
-        {
-            if(!first)
-                cout << ',';
-            first = false;
-            cout << "{\"id\":" << current->donor->id
-                 << ",\"name\":\"" << escapeJson(current->donor->name)
-                 << "\",\"bloodGroup\":\""
-                 << escapeJson(current->donor->bloodGroup)
-                 << "\",\"district\":\""
-                 << escapeJson(current->donor->district)
-                 << "\",\"score\":" << current->score
-                 << ",\"daysSinceDonation\":";
-            if(current->donor->hasDonated)
-                cout << current->donor->daysSinceDonation;
-            else
-                cout << "null";
-            cout << ",\"reason\":\""
-                 << (current->exactMatch ? "exact group match"
-                                         : "compatible blood group")
-                 << "\"}";
-            current = current->next;
-        }
-        cout << "]}\n";
+        int i = getIndex(source);
+        int j = getIndex(destination);
+        if (i == -1 || j == -1 || i == j || distance <= 0) return;
+        matrix[i][j] = distance;
+        matrix[j][i] = distance;
     }
 
-    void nextPage()
+    bool dijkstra(string source, int distance[], int parent[])
     {
-        if(pageStart == NULL)
-        {
-            cout << "There are no match pages.\n";
-            return;
-        }
-        MatchNode* nextStart = pageStart;
-        for(int i = 0; i < PAGE_SIZE && nextStart != NULL; ++i)
-            nextStart = nextStart->next;
-        if(nextStart == NULL)
-        {
-            cout << "Already on the last page.\n";
-            return;
-        }
-        pageStart = nextStart;
-        ++pageNumber;
-        displayPage();
-    }
+        int start = getIndex(source);
+        if (start == -1) return false;
 
-    void previousPage()
-    {
-        if(pageStart == NULL || pageNumber == 0)
+        bool visited[MAX];
+        for (int i = 0; i < count; i++)
         {
-            cout << "Already on the first page.\n";
-            return;
+            visited[i] = false;
+            distance[i] = INF;
+            parent[i] = -1;
         }
-        MatchNode* previousStart = pageStart;
-        for(int i = 0; i < PAGE_SIZE && previousStart != NULL; ++i)
-            previousStart = previousStart->previous;
-        pageStart = previousStart == NULL ? head : previousStart;
-        --pageNumber;
-        displayPage();
-    }
+        distance[start] = 0;
 
-    bool removeDonor(int donorId)
-    {
-        MatchNode* current = head;
-        while(current != NULL && current->donor->id != donorId)
-            current = current->next;
-        if(current == NULL)
-            return false;
+        for (int k = 0; k < count; k++)
+        {
+            int u = -1;
+            for (int i = 0; i < count; i++)
+                if (!visited[i] && (u == -1 || distance[i] < distance[u])) u = i;
 
-        if(current->previous != NULL)
-            current->previous->next = current->next;
-        else
-            head = current->next;
-        if(current->next != NULL)
-            current->next->previous = current->previous;
-        else
-            tail = current->previous;
-        delete current;
-        --count;
-        resetPaging();
+            if (u == -1 || distance[u] == INF) break;
+            visited[u] = true;
+
+            for (int v = 0; v < count; v++)
+            {
+                if (matrix[u][v] > 0 && !visited[v] &&
+                    distance[u] + matrix[u][v] < distance[v])
+                {
+                    distance[v] = distance[u] + matrix[u][v];
+                    parent[v] = u;
+                }
+            }
+        }
         return true;
     }
-};
 
-class RankingTree
-{
-private:
-    RankedTreeNode* root;
-    MatchList& output;
-    string requestedGroup;
-
-    static RankedTreeNode* insert(RankedTreeNode* node, Donor* donor, int score,
-                                  bool exactMatch)
+    string getPath(int parent[], int target)
     {
-        if(node == NULL)
-            return new RankedTreeNode(donor, score, exactMatch);
-        if(score < node->score ||
-           (score == node->score && donor->id < node->donor->id))
-            node->left = insert(node->left, donor, score, exactMatch);
-        else
-            node->right = insert(node->right, donor, score, exactMatch);
-        return node;
+        int route[MAX];
+        int size = 0;
+        while (target >= 0 && size < MAX)
+        {
+            route[size++] = target;
+            target = parent[target];
+        }
+        string result;
+        for (int i = size - 1; i >= 0; i--)
+        {
+            if (!result.empty()) result += " -> ";
+            result += locations[route[i]];
+        }
+        return result;
     }
 
-    void reverseInOrder(RankedTreeNode* node)
+    void displayGraph()
     {
-        if(node == NULL)
+        cout << "\n===== LOCATION GRAPH =====\n";
+        for (int i = 0; i < count; i++)
+        {
+            cout << locations[i] << " -> ";
+            for (int j = 0; j < count; j++)
+                if (matrix[i][j] > 0)
+                    cout << locations[j] << "(" << matrix[i][j] << " km) ";
+            cout << endl;
+        }
+    }
+
+    void displayDistances(string source)
+    {
+        int distance[MAX];
+        int parent[MAX];
+        if (!dijkstra(source, distance, parent))
+        {
+            cout << "Invalid source location.\n";
             return;
-        reverseInOrder(node->right);
-        output.append(node->donor, node->score, node->exactMatch);
-        reverseInOrder(node->left);
-    }
-
-    static void clear(RankedTreeNode* node)
-    {
-        if(node == NULL)
-            return;
-        clear(node->left);
-        clear(node->right);
-        delete node;
-    }
-
-public:
-    RankingTree(MatchList& matches, const string& group)
-        : root(NULL), output(matches), requestedGroup(group) {}
-    ~RankingTree() { clear(root); }
-
-    void add(Donor* donor, int score)
-    {
-        root = insert(root, donor, score,
-                      donor->bloodGroup == requestedGroup);
-    }
-
-    void writeRankedResults()
-    {
-        reverseInOrder(root);
+        }
+        cout << "\n===== SHORTEST DISTANCES =====\n";
+        for (int i = 0; i < count; i++)
+        {
+            cout << source << " -> " << locations[i];
+            if (distance[i] == INF) cout << " = No Route\n";
+            else
+            {
+                cout << " = " << distance[i] << " km\n";
+                cout << "Path: " << getPath(parent, i) << endl;
+            }
+        }
     }
 };
-
-struct ResponseNode;
 
 struct Request
 {
     int id;
-    string bloodGroup;
     int units;
-    string urgency;
-    string hospital;
-    string district;
-    string status;
+    int selectedDonorID;
+    string bloodGroup, location, hospital, urgency, status;
     bool queued;
-    ResponseNode* responses;
     Request* next;
     Request* queueNext;
 
-    Request(int requestId, const string& group, int requestedUnits,
-            const string& requestUrgency, const string& requestHospital,
-            const string& requestDistrict)
-        : id(requestId), bloodGroup(group), units(requestedUnits),
-          urgency(requestUrgency), hospital(requestHospital),
-          district(requestDistrict), status("Pending"), queued(false),
-          responses(NULL), next(NULL), queueNext(NULL) {}
-
-    ~Request();
-
-    void recordResponse(int donorId, const string& response);
-};
-
-struct ResponseNode
-{
-    int donorId;
-    string response;
-    ResponseNode* next;
-    ResponseNode(int id, const string& value)
-        : donorId(id), response(value), next(NULL) {}
-};
-
-Request::~Request()
-{
-    while(responses != NULL)
+    Request(int i, string bg, string loc, string h, string u, int amount)
     {
-        ResponseNode* current = responses;
-        responses = responses->next;
-        delete current;
-    }
-}
-
-void Request::recordResponse(int donorId, const string& response)
-{
-    for(ResponseNode* item = responses; item != NULL; item = item->next)
-    {
-        if(item->donorId == donorId)
-        {
-            item->response = response;
-            return;
-        }
-    }
-    ResponseNode* item = new ResponseNode(donorId, response);
-    item->next = responses;
-    responses = item;
-}
-
-class RequestQueues
-{
-private:
-    Request* fronts[3];
-    Request* rears[3];
-
-    int urgencyIndex(const string& urgency) const
-    {
-        if(urgency == "Critical") return 0;
-        if(urgency == "Urgent") return 1;
-        return 2;
-    }
-
-    void enqueueAt(Request* request, int index)
-    {
-        request->queueNext = NULL;
-        if(rears[index] != NULL)
-            rears[index]->queueNext = request;
-        else
-            fronts[index] = request;
-        rears[index] = request;
-        request->queued = true;
-    }
-
-public:
-    RequestQueues()
-    {
-        for(int i = 0; i < 3; ++i)
-            fronts[i] = rears[i] = NULL;
-    }
-
-    void enqueue(Request* request)
-    {
-        if(request != NULL && !request->queued)
-            enqueueAt(request, urgencyIndex(request->urgency));
-    }
-
-    bool remove(Request* request)
-    {
-        if(request == NULL || !request->queued)
-            return false;
-        int index = urgencyIndex(request->urgency);
-        Request* previous = NULL;
-        Request* current = fronts[index];
-        while(current != NULL && current != request)
-        {
-            previous = current;
-            current = current->queueNext;
-        }
-        if(current == NULL)
-            return false;
-        if(previous != NULL)
-            previous->queueNext = current->queueNext;
-        else
-            fronts[index] = current->queueNext;
-        if(rears[index] == current)
-            rears[index] = previous;
-        current->queueNext = NULL;
-        current->queued = false;
-        return true;
-    }
-
-    Request* dequeue()
-    {
-        for(int i = 0; i < 3; ++i)
-        {
-            if(fronts[i] != NULL)
-            {
-                Request* request = fronts[i];
-                fronts[i] = request->queueNext;
-                if(fronts[i] == NULL)
-                    rears[i] = NULL;
-                request->queueNext = NULL;
-                request->queued = false;
-                return request;
-            }
-        }
-        return NULL;
-    }
-
-    void display() const
-    {
-        bool any = false;
-        const char* labels[3] = {"Critical", "Urgent", "Normal"};
-        cout << "\n===== REQUEST QUEUES =====\n";
-        for(int i = 0; i < 3; ++i)
-        {
-            for(Request* request = fronts[i]; request != NULL;
-                request = request->queueNext)
-            {
-                any = true;
-                cout << labels[i] << " | Request " << request->id
-                     << " | " << request->bloodGroup << " | "
-                     << request->district << " | " << request->status << '\n';
-            }
-        }
-        if(!any)
-            cout << "No pending requests.\n";
+        id = i; bloodGroup = bg; location = loc; hospital = h;
+        urgency = u; units = amount;
+        status = "Pending";
+        selectedDonorID = -1;
+        queued = false;
+        next = NULL; queueNext = NULL;
     }
 };
 
@@ -868,912 +580,1451 @@ private:
     Request* tail;
 
 public:
-    RequestStore() : head(NULL), tail(NULL) {}
+    RequestStore() { head = tail = NULL; }
 
     ~RequestStore()
     {
-        while(head != NULL)
+        while (head != NULL)
         {
-            Request* current = head;
+            Request* temp = head;
             head = head->next;
-            delete current;
+            delete temp;
         }
     }
 
-    Request* find(int id) const
+    Request* find(int id)
     {
-        for(Request* request = head; request != NULL; request = request->next)
-            if(request->id == id)
-                return request;
+        for (Request* t = head; t != NULL; t = t->next)
+            if (t->id == id) return t;
         return NULL;
     }
 
-    Request* add(int id, const string& group, int units,
-                 const string& urgency, const string& hospital,
-                 const string& district)
+    Request* add(int id, string bg, string loc, string hospital,
+                 string urgency, int units)
     {
-        if(find(id) != NULL)
-            return NULL;
-        Request* request = new Request(id, group, units, urgency,
-                                       hospital, district);
-        if(tail != NULL)
-            tail->next = request;
-        else
-            head = request;
-        tail = request;
+        if (find(id) != NULL) return NULL;
+        Request* request = new Request(id, bg, loc, hospital, urgency, units);
+        if (head == NULL) head = tail = request;
+        else { tail->next = request; tail = request; }
         return request;
     }
 
-    void display() const
+    void clearSelectedDonor(int donorID)
     {
-        if(head == NULL)
+        for (Request* t = head; t != NULL; t = t->next)
+            if (t->selectedDonorID == donorID) t->selectedDonorID = -1;
+    }
+
+    void display()
+    {
+        cout << "\n===== BLOOD REQUESTS =====\n";
+        if (head == NULL) { cout << "No requests available.\n"; return; }
+
+        for (Request* t = head; t != NULL; t = t->next)
         {
-            cout << "\nNo requests have been created.\n";
-            return;
-        }
-        cout << "\n===== REQUEST HISTORY =====\n";
-        for(Request* request = head; request != NULL; request = request->next)
-        {
-            cout << "ID: " << request->id
-                 << " | Group: " << request->bloodGroup
-                 << " | Units: " << request->units
-                 << " | Urgency: " << request->urgency
-                 << " | District: " << request->district
-                 << " | Status: " << request->status << '\n';
-            for(ResponseNode* response = request->responses;
-                response != NULL; response = response->next)
-                cout << "  Donor " << response->donorId
-                     << " response: " << response->response << '\n';
+            cout << "\nRequest ID: " << t->id;
+            cout << "\nBlood Group: " << t->bloodGroup;
+            cout << "\nHospital: " << t->hospital;
+            cout << "\nLocation: " << t->location;
+            cout << "\nUrgency: " << t->urgency;
+            cout << "\nUnits: " << t->units;
+            cout << "\nStatus: " << t->status;
+            cout << "\nSelected Donor: ";
+            if (t->selectedDonorID == -1) cout << "Not Selected";
+            else cout << t->selectedDonorID;
+            cout << "\n---------------------\n";
         }
     }
 };
 
-struct StatusChange
-{
-    Request* request;
-    string previousStatus;
-    string newStatus;
-    StatusChange* next;
-    StatusChange(Request* value, const string& oldValue, const string& newValue)
-        : request(value), previousStatus(oldValue), newStatus(newValue), next(NULL) {}
-};
-
-class StatusHistory
+class RequestQueue
 {
 private:
-    StatusChange* top;
+    Request* front[3];
+    Request* rear[3];
+
+    int urgencyIndex(string urgency)
+    {
+        if (urgency == "Critical") return 0;
+        if (urgency == "Urgent") return 1;
+        return 2;
+    }
 
 public:
-    StatusHistory() : top(NULL) {}
-    ~StatusHistory()
+    RequestQueue() { for (int i = 0; i < 3; i++) front[i] = rear[i] = NULL; }
+
+    void enqueue(Request* request)
     {
-        while(top != NULL)
+        if (request == NULL || request->queued) return;
+        int index = urgencyIndex(request->urgency);
+        request->queueNext = NULL;
+        if (rear[index] == NULL) front[index] = rear[index] = request;
+        else { rear[index]->queueNext = request; rear[index] = request; }
+        request->queued = true;
+    }
+
+    bool remove(Request* request)
+    {
+        if (request == NULL || !request->queued) return false;
+        int index = urgencyIndex(request->urgency);
+        Request* current = front[index];
+        Request* previous = NULL;
+
+        while (current != NULL)
         {
-            StatusChange* current = top;
+            if (current == request)
+            {
+                if (previous != NULL) previous->queueNext = current->queueNext;
+                else front[index] = current->queueNext;
+                if (rear[index] == current) rear[index] = previous;
+                current->queueNext = NULL;
+                current->queued = false;
+                return true;
+            }
+            previous = current;
+            current = current->queueNext;
+        }
+        return false;
+    }
+
+    Request* dequeue()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            if (front[i] != NULL)
+            {
+                Request* request = front[i];
+                front[i] = request->queueNext;
+                if (front[i] == NULL) rear[i] = NULL;
+                request->queueNext = NULL;
+                request->queued = false;
+                return request;
+            }
+        }
+        return NULL;
+    }
+
+    void display()
+    {
+        cout << "\n===== REQUEST QUEUES =====\n";
+        bool found = false;
+        for (int i = 0; i < 3; i++)
+        {
+            for (Request* t = front[i]; t != NULL; t = t->queueNext)
+            {
+                found = true;
+                cout << "ID: " << t->id << " | Group: " << t->bloodGroup
+                     << " | Urgency: " << t->urgency
+                     << " | Location: " << t->location << endl;
+            }
+        }
+        if (!found) cout << "No pending requests.\n";
+    }
+};
+
+struct StatusNode
+{
+    Request* request;
+    string previousStatus, newStatus;
+    int previousDonor;
+    StatusNode* next;
+
+    StatusNode(Request* r, string oldStatus, string newValue, int donor, StatusNode* n)
+    {
+        request = r; previousStatus = oldStatus; newStatus = newValue;
+        previousDonor = donor; next = n;
+    }
+};
+
+class StatusStack
+{
+private:
+    StatusNode* top;
+
+public:
+    StatusStack() { top = NULL; }
+
+    ~StatusStack()
+    {
+        while (top != NULL)
+        {
+            StatusNode* temp = top;
             top = top->next;
-            delete current;
+            delete temp;
         }
     }
 
-    void push(Request* request, const string& oldStatus, const string& newStatus)
+    void push(Request* request, string oldStatus, string newStatus, int previousDonor)
     {
-        StatusChange* change = new StatusChange(request, oldStatus, newStatus);
-        change->next = top;
-        top = change;
+        top = new StatusNode(request, oldStatus, newStatus, previousDonor, top);
     }
 
-    bool pop(StatusChange& result)
+    bool pop(Request*& request, string& previousStatus, int& previousDonor)
     {
-        if(top == NULL)
-            return false;
-        StatusChange* current = top;
-        result.request = current->request;
-        result.previousStatus = current->previousStatus;
-        result.newStatus = current->newStatus;
+        if (top == NULL) return false;
+        StatusNode* temp = top;
+        request = temp->request;
+        previousStatus = temp->previousStatus;
+        previousDonor = temp->previousDonor;
         top = top->next;
-        delete current;
+        delete temp;
         return true;
     }
 
-    void display() const
+    void display()
     {
-        if(top == NULL)
-        {
-            cout << "No status changes recorded.\n";
-            return;
-        }
-        cout << "\n===== STATUS HISTORY (latest first) =====\n";
-        for(StatusChange* item = top; item != NULL; item = item->next)
-            cout << "Request " << item->request->id << ": "
-                 << item->previousStatus << " -> " << item->newStatus << '\n';
+        if (top == NULL) { cout << "No status history.\n"; return; }
+        for (StatusNode* t = top; t != NULL; t = t->next)
+            cout << "Request " << t->request->id << ": " << t->previousStatus
+                 << " -> " << t->newStatus << endl;
     }
 };
 
-struct Notification
+class NotificationNode
 {
-    int requestId;
-    int donorId;
-    Notification* next;
-    Notification(int request, int donor)
-        : requestId(request), donorId(donor), next(NULL) {}
+public:
+    int requestID, donorID;
+    NotificationNode* next;
+    NotificationNode(int request, int donor) { requestID = request; donorID = donor; next = NULL; }
 };
 
 class NotificationQueue
 {
 private:
-    Notification* front;
-    Notification* rear;
+    NotificationNode* front;
+    NotificationNode* rear;
 
 public:
-    NotificationQueue() : front(NULL), rear(NULL) {}
+    NotificationQueue() { front = rear = NULL; }
+
     ~NotificationQueue()
     {
-        while(front != NULL)
+        while (front != NULL)
         {
-            Notification* current = front;
+            NotificationNode* temp = front;
             front = front->next;
-            delete current;
+            delete temp;
         }
     }
 
-    void enqueue(int requestId, int donorId)
+    void enqueue(int request, int donor)
     {
-        Notification* notification = new Notification(requestId, donorId);
-        if(rear != NULL)
-            rear->next = notification;
-        else
-            front = notification;
-        rear = notification;
+        NotificationNode* node = new NotificationNode(request, donor);
+        if (rear == NULL) front = rear = node;
+        else { rear->next = node; rear = node; }
     }
 
     bool sendNext()
     {
-        if(front == NULL)
-            return false;
-        Notification* notification = front;
+        if (front == NULL) return false;
+        NotificationNode* temp = front;
+        cout << "Simulated notification to Donor " << temp->donorID
+             << " for Request " << temp->requestID << endl;
         front = front->next;
-        if(front == NULL)
-            rear = NULL;
-        cout << "Notification sent to donor " << notification->donorId
-             << " for request " << notification->requestId << ".\n";
-        delete notification;
+        if (front == NULL) rear = NULL;
+        delete temp;
         return true;
     }
+};
 
-    void remove(int requestId, int donorId)
+class MatchNode
+{
+public:
+    Donor* donor;
+    int score, distance;
+    bool exactMatch;
+    string route;
+    MatchNode* previous;
+    MatchNode* next;
+
+    MatchNode(Donor* d, int s, int dist, bool exact, string r)
     {
-        Notification* previous = NULL;
-        Notification* current = front;
-        while(current != NULL)
-        {
-            if(current->requestId == requestId && current->donorId == donorId)
-            {
-                if(previous != NULL)
-                    previous->next = current->next;
-                else
-                    front = current->next;
-                if(rear == current)
-                    rear = previous;
-                delete current;
-                return;
-            }
-            previous = current;
-            current = current->next;
-        }
+        donor = d; score = s; distance = dist; exactMatch = exact; route = r;
+        previous = next = NULL;
     }
 };
 
-struct HuffmanNode
-{
-    uint64_t frequency;
-    int symbol;
-    int left;
-    int right;
-    bool active;
-};
-
-class HuffmanBackup
+class MatchList
 {
 private:
-    static int buildTree(const uint64_t frequencies[256],
-                         HuffmanNode nodes[511], int& nodeCount)
+    MatchNode* head;
+    MatchNode* tail;
+    MatchNode* pageStart;
+    int total, pageNumber;
+
+public:
+    MatchList() { head = tail = pageStart = NULL; total = 0; pageNumber = 0; }
+    ~MatchList() { clear(); }
+
+    void clear()
     {
-        nodeCount = 0;
-        int activeCount = 0;
-        for(int i = 0; i < 256; ++i)
+        while (head != NULL)
         {
-            if(frequencies[i] == 0)
-                continue;
-            nodes[nodeCount].frequency = frequencies[i];
-            nodes[nodeCount].symbol = i;
-            nodes[nodeCount].left = -1;
-            nodes[nodeCount].right = -1;
-            nodes[nodeCount].active = true;
-            ++nodeCount;
-            ++activeCount;
+            MatchNode* temp = head;
+            head = head->next;
+            delete temp;
+        }
+        tail = pageStart = NULL;
+        total = 0;
+        pageNumber = 0;
+    }
+
+    void add(Donor* donor, int score, int distance, bool exact, string route)
+    {
+        MatchNode* node = new MatchNode(donor, score, distance, exact, route);
+        if (head == NULL) head = tail = pageStart = node;
+        else { node->previous = tail; tail->next = node; tail = node; }
+        total++;
+    }
+
+    int size() { return total; }
+    MatchNode* getHead() { return head; }
+
+    bool remove(int id)
+    {
+        for (MatchNode* temp = head; temp != NULL; temp = temp->next)
+        {
+            if (temp->donor->id == id)
+            {
+                if (temp->previous != NULL) temp->previous->next = temp->next;
+                else head = temp->next;
+                if (temp->next != NULL) temp->next->previous = temp->previous;
+                else tail = temp->previous;
+                delete temp;
+                total--;
+                pageStart = head;
+                pageNumber = 0;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void display()
+    {
+        if (pageStart == NULL) { cout << "No eligible matching donors.\n"; return; }
+
+        cout << "\n===== MATCHING DONORS =====\n";
+        cout << "Page: " << pageNumber + 1 << endl;
+
+        MatchNode* temp = pageStart;
+        for (int i = 0; i < 3 && temp != NULL; i++)
+        {
+            // contact number is intentionally NOT shown here (privacy);
+            // it is shown only after a donor is selected (option 23)
+            cout << "\nID: " << temp->donor->id;
+            cout << "\nName: " << temp->donor->name;
+            cout << "\nBlood Group: " << temp->donor->bloodGroup;
+            cout << "\nLocation: " << temp->donor->location;
+            cout << "\nScore: " << temp->score;
+            cout << "\nMatching: " << (temp->exactMatch ? "Exact" : "Compatible");
+            cout << "\nDistance: " << temp->distance << " km";
+            cout << "\nRoute: " << temp->route;
+            cout << "\n---------------------\n";
+            temp = temp->next;
+        }
+        cout << "Total Matches: " << total << endl;
+    }
+
+    void nextPage()
+    {
+        if (pageStart == NULL) return;
+        MatchNode* temp = pageStart;
+        for (int i = 0; i < 3 && temp != NULL; i++) temp = temp->next;
+        if (temp == NULL) { cout << "Already on last page.\n"; return; }
+        pageStart = temp;
+        pageNumber++;
+        display();
+    }
+
+    void previousPage()
+    {
+        if (pageNumber == 0) { cout << "Already on first page.\n"; return; }
+        MatchNode* temp = pageStart;
+        for (int i = 0; i < 3 && temp != NULL; i++) temp = temp->previous;
+        pageStart = temp == NULL ? head : temp;
+        pageNumber--;
+        display();
+    }
+
+    void exportJson(int requestID)
+    {
+        cout << "{\"requestId\":" << requestID << ",\"matches\":[";
+        bool first = true;
+
+        for (MatchNode* temp = head; temp != NULL; temp = temp->next)
+        {
+            if (!first) cout << ",";
+            first = false;
+
+            cout << "{\"id\":" << temp->donor->id
+                 << ",\"name\":\"" << escapeJson(temp->donor->name)
+                 << "\",\"bloodGroup\":\"" << temp->donor->bloodGroup
+                 << "\",\"location\":\"" << escapeJson(temp->donor->location)
+                 << "\",\"distance\":" << temp->distance
+                 << ",\"score\":" << temp->score
+                 << ",\"exact\":" << (temp->exactMatch ? "true" : "false")
+                 << ",\"route\":\"" << escapeJson(temp->route) << "\"}";
+        }
+        cout << "]}\n";
+    }
+};
+
+class RankingNode
+{
+public:
+    Donor* donor;
+    int score, distance;
+    bool exactMatch;
+    string route;
+    RankingNode* left;
+    RankingNode* right;
+
+    RankingNode(Donor* d, int s, int dist, bool exact, string r)
+    {
+        donor = d; score = s; distance = dist; exactMatch = exact; route = r;
+        left = right = NULL;
+    }
+};
+
+class RankingBST
+{
+private:
+    RankingNode* root;
+
+    RankingNode* insert(RankingNode* node, Donor* donor, int score,
+                        int distance, bool exact, string route)
+    {
+        if (node == NULL) return new RankingNode(donor, score, distance, exact, route);
+
+        if (distance > node->distance ||
+            (distance == node->distance && score < node->score))
+            node->left = insert(node->left, donor, score, distance, exact, route);
+        else
+            node->right = insert(node->right, donor, score, distance, exact, route);
+
+        return node;
+    }
+
+    void reverseInOrder(RankingNode* node, MatchList& matches)
+    {
+        if (node == NULL) return;
+        reverseInOrder(node->right, matches);
+        matches.add(node->donor, node->score, node->distance, node->exactMatch, node->route);
+        reverseInOrder(node->left, matches);
+    }
+
+    void clear(RankingNode* node)
+    {
+        if (node == NULL) return;
+        clear(node->left);
+        clear(node->right);
+        delete node;
+    }
+
+public:
+    RankingBST() { root = NULL; }
+    ~RankingBST() { clear(root); }
+
+    void add(Donor* donor, int score, int distance, bool exact, string route)
+    {
+        root = insert(root, donor, score, distance, exact, route);
+    }
+
+    void writeResults(MatchList& matches) { reverseInOrder(root, matches); }
+};
+
+class Huffman
+{
+private:
+    struct Node
+    {
+        uint64_t frequency;
+        int symbol, left, right;
+        bool active;
+        Node() { frequency = 0; symbol = -1; left = right = -1; active = false; }
+    };
+
+    static int buildTree(uint64_t freq[], Node nodes[], int& count)
+    {
+        count = 0;
+        int active = 0;
+
+        for (int i = 0; i < 256; i++)
+        {
+            if (freq[i] == 0) continue;
+            nodes[count].frequency = freq[i];
+            nodes[count].symbol = i;
+            nodes[count].active = true;
+            count++;
+            active++;
         }
 
-        while(activeCount > 1)
+        while (active > 1)
         {
-            int first = -1;
-            int second = -1;
-            for(int i = 0; i < nodeCount; ++i)
+            int first = -1, second = -1;
+            for (int i = 0; i < count; i++)
             {
-                if(!nodes[i].active)
-                    continue;
-                if(first == -1 || nodes[i].frequency < nodes[first].frequency)
+                if (!nodes[i].active) continue;
+                if (first == -1 || nodes[i].frequency < nodes[first].frequency)
                 {
                     second = first;
                     first = i;
                 }
-                else if(second == -1 ||
-                        nodes[i].frequency < nodes[second].frequency)
+                else if (second == -1 || nodes[i].frequency < nodes[second].frequency)
                     second = i;
             }
 
-            if(first == -1 || second == -1 || nodeCount >= 511)
-                return -1;
             nodes[first].active = false;
             nodes[second].active = false;
-            nodes[nodeCount].frequency =
-                nodes[first].frequency + nodes[second].frequency;
-            nodes[nodeCount].symbol = -1;
-            nodes[nodeCount].left = first;
-            nodes[nodeCount].right = second;
-            nodes[nodeCount].active = true;
-            ++nodeCount;
-            --activeCount;
+            nodes[count].frequency = nodes[first].frequency + nodes[second].frequency;
+            nodes[count].left = first;
+            nodes[count].right = second;
+            nodes[count].active = true;
+            count++;
+            active--;
         }
 
-        for(int i = 0; i < nodeCount; ++i)
-            if(nodes[i].active)
-                return i;
+        for (int i = 0; i < count; i++)
+            if (nodes[i].active) return i;
         return -1;
     }
 
-    static void createCodes(const HuffmanNode nodes[511], int node,
-                            char path[256], int depth,
-                            char codes[256][256], int& codeLengths[256])
+    static void createCodes(Node nodes[], int index, string prefix, string codes[])
     {
-        if(node == -1)
-            return;
-        if(nodes[node].symbol != -1)
+        if (nodes[index].symbol >= 0)
         {
-            if(depth == 0)
-            {
-                path[0] = '0';
-                depth = 1;
-            }
-            path[depth] = '\0';
-            int symbol = nodes[node].symbol;
-            codeLengths[symbol] = depth;
-            for(int i = 0; i < depth; ++i)
-                codes[symbol][i] = path[i];
-            codes[symbol][depth] = '\0';
+            codes[nodes[index].symbol] = prefix.empty() ? "0" : prefix;
             return;
         }
-
-        path[depth] = '0';
-        createCodes(nodes, nodes[node].left, path, depth + 1,
-                    codes, codeLengths);
-        path[depth] = '1';
-        createCodes(nodes, nodes[node].right, path, depth + 1,
-                    codes, codeLengths);
+        createCodes(nodes, nodes[index].left, prefix + "0", codes);
+        createCodes(nodes, nodes[index].right, prefix + "1", codes);
     }
 
 public:
-    static bool compress(const string& inputPath, const string& outputPath)
+    static bool compress(string inputPath, string outputPath)
     {
-        if(inputPath == outputPath)
-        {
-            cout << "Input and output paths must be different.\n";
+        if (inputPath.empty() || outputPath.empty() || inputPath == outputPath)
             return false;
-        }
+
+        ifstream input(inputPath, ios::binary);
+        if (!input) return false;
 
         uint64_t frequencies[256] = {};
         uint64_t originalSize = 0;
-        ifstream input(inputPath.c_str(), ios::binary);
-        if(!input)
-        {
-            cout << "Could not open the backup input file.\n";
-            return false;
-        }
-
         char character;
-        while(input.get(character))
-        {
-            ++frequencies[static_cast<unsigned char>(character)];
-            ++originalSize;
-        }
-        if(input.bad())
-        {
-            cout << "Failed while reading the backup input file.\n";
-            return false;
-        }
-        input.close();
 
-        HuffmanNode nodes[511];
-        int nodeCount = 0;
-        int root = buildTree(frequencies, nodes, nodeCount);
-        if(originalSize != 0 && root == -1)
+        while (input.get(character))
         {
-            cout << "Could not build the Huffman code tree.\n";
-            return false;
+            frequencies[(unsigned char)character]++;
+            originalSize++;
         }
 
-        char codes[256][256] = {};
-        int codeLengths[256] = {};
-        char path[256] = {};
-        if(root != -1)
-            createCodes(nodes, root, path, 0, codes, codeLengths);
+        Node nodes[511];
+        int count = 0;
+        int root = buildTree(frequencies, nodes, count);
 
-        ifstream source(inputPath.c_str(), ios::binary);
-        ofstream output(outputPath.c_str(), ios::binary);
-        if(!source || !output)
-        {
-            cout << "Could not open the compression input or output file.\n";
-            return false;
-        }
+        string codes[256];
+        if (root >= 0) createCodes(nodes, root, "", codes);
 
-        const char magic[4] = {'L', 'L', 'H', 'F'};
-        output.write(magic, sizeof(magic));
-        output.write(reinterpret_cast<const char*>(&originalSize),
-                     sizeof(originalSize));
-        output.write(reinterpret_cast<const char*>(frequencies),
-                     sizeof(frequencies));
+        input.clear();
+        input.seekg(0);
+
+        ofstream output(outputPath, ios::binary);
+        if (!input || !output) return false;
+
+        output.write("LLHF", 4);
+        output.write((char*)&originalSize, sizeof(originalSize));
+        output.write((char*)frequencies, sizeof(frequencies));
 
         unsigned char byte = 0;
-        int bitCount = 0;
-        uint64_t encodedBits = 0;
-        while(source.get(character))
+        int bits = 0;
+
+        while (input.get(character))
         {
-            unsigned char symbol = static_cast<unsigned char>(character);
-            for(int i = 0; i < codeLengths[symbol]; ++i)
+            string code = codes[(unsigned char)character];
+            for (char bit : code)
             {
-                byte = static_cast<unsigned char>(byte << 1);
-                if(codes[symbol][i] == '1')
-                    byte = static_cast<unsigned char>(byte | 1);
-                ++bitCount;
-                ++encodedBits;
-                if(bitCount == 8)
+                byte = (unsigned char)(byte << 1);
+                if (bit == '1') byte |= 1;
+                bits++;
+                if (bits == 8)
                 {
-                    output.put(static_cast<char>(byte));
+                    output.put((char)byte);
                     byte = 0;
-                    bitCount = 0;
+                    bits = 0;
                 }
             }
         }
-        if(bitCount != 0)
-        {
-            byte = static_cast<unsigned char>(byte << (8 - bitCount));
-            output.put(static_cast<char>(byte));
-        }
-        if(source.bad() || !output)
-        {
-            cout << "Failed while writing the compressed backup.\n";
-            return false;
-        }
 
-        uint64_t compressedBytes = 4 + sizeof(originalSize) +
-            sizeof(frequencies) + (encodedBits + 7) / 8;
-        cout << "Backup compressed. Original bytes: " << originalSize
-             << ", estimated compressed bytes: " << compressedBytes;
-        if(originalSize != 0)
-            cout << ", ratio: "
-                 << (100.0 * compressedBytes / originalSize) << "%";
-        cout << ".\n";
-        return true;
+        if (bits != 0) output.put((char)(byte << (8 - bits)));
+        return (bool)output;
     }
 
-    static bool decompress(const string& inputPath, const string& outputPath)
+    static bool decompress(string inputPath, string outputPath)
     {
-        if(inputPath == outputPath)
-        {
-            cout << "Input and output paths must be different.\n";
+        if (inputPath.empty() || outputPath.empty() || inputPath == outputPath)
             return false;
-        }
-        ifstream input(inputPath.c_str(), ios::binary);
-        if(!input)
-        {
-            cout << "Could not open the compressed backup.\n";
-            return false;
-        }
+
+        ifstream input(inputPath, ios::binary);
+        if (!input) return false;
 
         char magic[4];
         uint64_t originalSize = 0;
         uint64_t frequencies[256] = {};
-        input.read(magic, sizeof(magic));
-        input.read(reinterpret_cast<char*>(&originalSize), sizeof(originalSize));
-        input.read(reinterpret_cast<char*>(frequencies), sizeof(frequencies));
-        if(!input || magic[0] != 'L' || magic[1] != 'L' ||
-           magic[2] != 'H' || magic[3] != 'F')
-        {
-            cout << "Invalid or incomplete Huffman backup file.\n";
-            return false;
-        }
 
-        uint64_t frequencyTotal = 0;
-        for(int i = 0; i < 256; ++i)
-            frequencyTotal += frequencies[i];
-        if(frequencyTotal != originalSize)
-        {
-            cout << "Backup metadata is inconsistent.\n";
-            return false;
-        }
+        input.read(magic, 4);
+        input.read((char*)&originalSize, sizeof(originalSize));
+        input.read((char*)frequencies, sizeof(frequencies));
 
-        HuffmanNode nodes[511];
-        int nodeCount = 0;
-        int root = buildTree(frequencies, nodes, nodeCount);
-        if(originalSize != 0 && root == -1)
+        if (!input || string(magic, 4) != "LLHF") return false;
+
+        uint64_t total = 0;
+        for (int i = 0; i < 256; i++)
         {
-            cout << "Could not rebuild the Huffman code tree.\n";
-            return false;
+            if (UINT64_MAX - total < frequencies[i]) return false;
+            total += frequencies[i];
         }
-        ofstream output(outputPath.c_str(), ios::binary);
-        if(!output)
+        if (total != originalSize) return false;
+
+        Node nodes[511];
+        int count = 0;
+        int root = buildTree(frequencies, nodes, count);
+
+        if (originalSize > 0 && root < 0) return false;
+
+        ofstream output(outputPath, ios::binary);
+        if (!output) return false;
+        if (originalSize == 0) return true;
+
+        if (nodes[root].symbol >= 0)
         {
-            cout << "Could not open the restored backup output file.\n";
-            return false;
-        }
-        if(originalSize == 0)
-        {
-            cout << "Empty backup restored.\n";
-            return true;
-        }
-        if(nodes[root].symbol != -1)
-        {
-            for(uint64_t i = 0; i < originalSize; ++i)
-                output.put(static_cast<char>(nodes[root].symbol));
-            if(!output)
-            {
-                cout << "Failed while restoring the backup.\n";
-                return false;
-            }
-            cout << "Backup restored exactly (" << originalSize << " bytes).\n";
-            return true;
+            for (uint64_t i = 0; i < originalSize; i++)
+                output.put((char)nodes[root].symbol);
+            return (bool)output;
         }
 
         uint64_t decoded = 0;
         int current = root;
-        char encoded;
-        while(decoded < originalSize && input.get(encoded))
+        char character;
+
+        while (decoded < originalSize && input.get(character))
         {
-            unsigned char byte = static_cast<unsigned char>(encoded);
-            for(int bit = 7; bit >= 0 && decoded < originalSize; --bit)
+            unsigned char byte = (unsigned char)character;
+            for (int bit = 7; bit >= 0 && decoded < originalSize; bit--)
             {
-                current = ((byte >> bit) & 1)
-                    ? nodes[current].right : nodes[current].left;
-                if(current < 0 || current >= nodeCount)
+                current = ((byte >> bit) & 1) ? nodes[current].right : nodes[current].left;
+                if (current < 0 || current >= count) return false;
+                if (nodes[current].symbol >= 0)
                 {
-                    cout << "Compressed backup contains an invalid code.\n";
-                    return false;
-                }
-                if(nodes[current].symbol != -1)
-                {
-                    output.put(static_cast<char>(nodes[current].symbol));
-                    ++decoded;
+                    output.put((char)nodes[current].symbol);
+                    decoded++;
                     current = root;
                 }
             }
         }
-        if(decoded != originalSize || !output)
-        {
-            cout << "Compressed backup ended before it could be restored.\n";
-            return false;
-        }
-        cout << "Backup restored exactly (" << originalSize << " bytes).\n";
-        return true;
+        return decoded == originalSize && (bool)output;
     }
 };
 
 class LifeLink
 {
 private:
-    DonorStore donors;
+    Database& database;
+    DonorList donors;
+    DonorBST bst;
     RequestStore requests;
-    RequestQueues requestQueues;
-    CompatibilityTable compatibility;
-    MatchList matches;
+    RequestQueue requestQueue;
+    StatusStack statusHistory;
     NotificationQueue notifications;
-    StatusHistory statusHistory;
-    int minimumDonationGap;
-    int activeRequestId;
+    MatchList matches;
+    Graph graph;
+    int donationGap;
+    int activeRequestID;
 
-    void changeStatus(Request* request, const string& newStatus,
-                      bool recordHistory)
+    bool saveDonor(Donor* donor)
     {
-        if(request == NULL || request->status == newStatus)
-            return;
-        string oldStatus = request->status;
-        if(oldStatus == "Pending")
-            requestQueues.remove(request);
-        request->status = newStatus;
-        if(newStatus == "Pending")
-            requestQueues.enqueue(request);
-        if(recordHistory)
-            statusHistory.push(request, oldStatus, newStatus);
+        sqlite3_stmt* statement = NULL;
+        string query =
+            "INSERT INTO Donors (donor_id, name, blood_group, location, contact, "
+            "days_since_donation, available) VALUES (?, ?, ?, ?, ?, ?, ?);";
+        if (!database.prepare(query, statement)) return false;
+
+        sqlite3_bind_int(statement, 1, donor->id);
+        bindText(statement, 2, donor->name);
+        bindText(statement, 3, donor->bloodGroup);
+        bindText(statement, 4, donor->location);
+        bindText(statement, 5, donor->contact);
+        sqlite3_bind_int(statement, 6, donor->daysSinceDonation);
+        sqlite3_bind_int(statement, 7, donor->available);
+
+        bool success = sqlite3_step(statement) == SQLITE_DONE;
+        sqlite3_finalize(statement);
+        return success;
     }
 
-    int donorScore(const Donor* donor, const Request* request) const
+    bool saveRequest(Request* request)
     {
-        int base = donor->bloodGroup == request->bloodGroup ? 50 : 30;
-        int donationPoints = donor->hasDonated
-            ? donor->daysSinceDonation / 6 : 30;
-        if(donationPoints > 30)
-            donationPoints = 30;
-        return base + donationPoints;
+        sqlite3_stmt* statement = NULL;
+        string query =
+            "INSERT INTO BloodRequests (request_id, blood_group, hospital, location, "
+            "urgency, units, status, selected_donor_id) VALUES (?, ?, ?, ?, ?, ?, ?, NULL);";
+        if (!database.prepare(query, statement)) return false;
+
+        sqlite3_bind_int(statement, 1, request->id);
+        bindText(statement, 2, request->bloodGroup);
+        bindText(statement, 3, request->hospital);
+        bindText(statement, 4, request->location);
+        bindText(statement, 5, request->urgency);
+        sqlite3_bind_int(statement, 6, request->units);
+        bindText(statement, 7, request->status);
+
+        bool success = sqlite3_step(statement) == SQLITE_DONE;
+        sqlite3_finalize(statement);
+        return success;
     }
 
-    bool runMatching(Request* request)
+    bool saveStatus(Request* request)
     {
-        matches.clear();
-        if(request == NULL)
-            return false;
+        sqlite3_stmt* statement = NULL;
+        string query =
+            "UPDATE BloodRequests SET status = ?, selected_donor_id = ? WHERE request_id = ?;";
+        if (!database.prepare(query, statement)) return false;
 
-        DonorIndex index;
-        index.buildShuffled(donors);
-        string groups[BLOOD_GROUP_COUNT];
-        int groupCount = compatibility.compatibleGroups(
-            request->bloodGroup, groups
-        );
-        CandidateList candidates;
+        bindText(statement, 1, request->status);
+        if (request->selectedDonorID == -1) sqlite3_bind_null(statement, 2);
+        else sqlite3_bind_int(statement, 2, request->selectedDonorID);
+        sqlite3_bind_int(statement, 3, request->id);
 
-        for(int i = 0; i < groupCount; ++i)
-            index.findGroupAndDistrict(groups[i], request->district, candidates);
+        bool success = sqlite3_step(statement) == SQLITE_DONE;
+        sqlite3_finalize(statement);
+        return success;
+    }
 
-        RankingTree ranking(matches, request->bloodGroup);
-        int eligibleCount = 0;
-        for(CandidateNode* item = candidates.getHead();
-            item != NULL; item = item->next)
+    // stores the current match list so the website can verify "notify"
+    void saveMatches(Request* request)
+    {
+        sqlite3_stmt* st = NULL;
+
+        if (database.prepare("DELETE FROM DonorMatches WHERE request_id = ?;", st))
         {
-            Donor* donor = item->donor;
-            if(!donor->available ||
-               (donor->hasDonated &&
-                donor->daysSinceDonation < minimumDonationGap))
+            sqlite3_bind_int(st, 1, request->id);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+
+        for (MatchNode* t = matches.getHead(); t != NULL; t = t->next)
+        {
+            if (!database.prepare(
+                "INSERT INTO DonorMatches (request_id, donor_id, distance_km, score) "
+                "VALUES (?, ?, ?, ?);", st))
                 continue;
-            ranking.add(donor, donorScore(donor, request));
-            ++eligibleCount;
+
+            sqlite3_bind_int(st, 1, request->id);
+            sqlite3_bind_int(st, 2, t->donor->id);
+            sqlite3_bind_int(st, 3, t->distance);
+            sqlite3_bind_int(st, 4, t->score);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+    }
+
+    void loadData()
+    {
+        sqlite3_stmt* statement = NULL;
+
+        string donorQuery =
+            "SELECT donor_id, name, blood_group, location, contact, "
+            "days_since_donation, available FROM Donors;";
+
+        if (database.prepare(donorQuery, statement))
+        {
+            while (sqlite3_step(statement) == SQLITE_ROW)
+            {
+                Donor* donor = donors.addDonor(
+                    sqlite3_column_int(statement, 0),
+                    columnText(statement, 1), columnText(statement, 2),
+                    columnText(statement, 3), columnText(statement, 4),
+                    sqlite3_column_int(statement, 5));
+
+                if (donor != NULL)
+                    donor->available = sqlite3_column_int(statement, 6) != 0;
+            }
+            sqlite3_finalize(statement);
         }
 
-        ranking.writeRankedResults();
-        cout << "\nRequest " << request->id << " | " << request->urgency
-             << " | " << request->bloodGroup << " | "
-             << request->district << " | " << request->units << " unit(s)\n";
-        if(eligibleCount == 0)
+        // shuffle donors before inserting into the BST so sorted IDs
+        // do not turn the tree into a chain (expected height ~ log n)
+        int donorCount = 0;
+        for (Donor* d = donors.getHead(); d != NULL; d = d->next) donorCount++;
+
+        if (donorCount > 0)
         {
-            cout << "No eligible compatible donors found; request remains queued.\n";
-            requestQueues.enqueue(request);
+            Donor** order = new Donor*[donorCount];
+            int k = 0;
+            for (Donor* d = donors.getHead(); d != NULL; d = d->next) order[k++] = d;
+
+            srand((unsigned)time(NULL));
+            for (int i = donorCount - 1; i > 0; i--)
+            {
+                int j = rand() % (i + 1);
+                Donor* t = order[i];
+                order[i] = order[j];
+                order[j] = t;
+            }
+            for (int i = 0; i < donorCount; i++) bst.addDonor(order[i]);
+            delete[] order;
+        }
+
+        string historyQuery =
+            "SELECT donor_id, donation_date FROM DonationHistory ORDER BY donation_id;";
+
+        if (database.prepare(historyQuery, statement))
+        {
+            while (sqlite3_step(statement) == SQLITE_ROW)
+            {
+                Donor* donor = donors.findDonor(sqlite3_column_int(statement, 0));
+                if (donor != NULL)
+                {
+                    int oldDays = donor->daysSinceDonation;
+                    bool oldHas = donor->hasDonated;
+                    donor->addDonation(columnText(statement, 1));
+                    donor->daysSinceDonation = oldDays;
+                    donor->hasDonated = oldHas;
+                }
+            }
+            sqlite3_finalize(statement);
+        }
+
+        // recompute days since the most recent recorded donation
+        for (Donor* d = donors.getHead(); d != NULL; d = d->next)
+        {
+            int best = -1;
+            for (DonationNode* n = d->donationHead; n != NULL; n = n->next)
+            {
+                int days = daysBetween(n->date);
+                if (days >= 0 && (best < 0 || days < best)) best = days;
+            }
+            if (best >= 0)
+            {
+                d->daysSinceDonation = best;
+                d->hasDonated = true;
+            }
+        }
+
+        string requestQuery =
+            "SELECT request_id, blood_group, location, hospital, urgency, units, "
+            "status, selected_donor_id FROM BloodRequests;";
+
+        if (database.prepare(requestQuery, statement))
+        {
+            while (sqlite3_step(statement) == SQLITE_ROW)
+            {
+                Request* request = requests.add(
+                    sqlite3_column_int(statement, 0),
+                    columnText(statement, 1), columnText(statement, 2),
+                    columnText(statement, 3), columnText(statement, 4),
+                    sqlite3_column_int(statement, 5));
+
+                if (request == NULL) continue;
+
+                request->status = columnText(statement, 6);
+                if (sqlite3_column_type(statement, 7) != SQLITE_NULL)
+                    request->selectedDonorID = sqlite3_column_int(statement, 7);
+
+                if (request->status == "Pending") requestQueue.enqueue(request);
+            }
+            sqlite3_finalize(statement);
+        }
+    }
+
+    bool changeStatus(Request* request, string newStatus, bool saveHistory = true)
+    {
+        if (request == NULL) return false;
+        if (request->status == newStatus) return true;
+
+        string previous = request->status;
+        int previousDonor = request->selectedDonorID;
+
+        if (request->queued) requestQueue.remove(request);
+
+        request->status = newStatus;
+        if (newStatus == "Pending" || newStatus == "Expired")
+            request->selectedDonorID = -1;
+        if (newStatus == "Pending") requestQueue.enqueue(request);
+
+        if (!saveStatus(request))
+        {
+            if (request->queued) requestQueue.remove(request);
+            request->status = previous;
+            request->selectedDonorID = previousDonor;
+            if (previous == "Pending") requestQueue.enqueue(request);
             return false;
         }
 
-        activeRequestId = request->id;
-        changeStatus(request, "In-Progress", true);
-        matches.displayPage();
-        for(MatchNode* item = matches.getHead();
-            item != NULL; item = item->next)
-            notifications.enqueue(request->id, item->donor->id);
+        if (saveHistory)
+            statusHistory.push(request, previous, newStatus, previousDonor);
         return true;
     }
 
-    void createDonor()
+    int calculateScore(Donor* donor, Request* request, int distance)
     {
-        int id, hasDonated, days = -1;
-        string name, group, district, contact;
-        if(!readPositiveInt("Donor ID: ", id) ||
-           !readLine("Name: ", name) ||
-           !readLine("Blood group (O-, O+, A-, A+, B-, B+, AB-, AB+): ", group) ||
-           !readLine("District: ", district) ||
-           !readLine("Contact number: ", contact) ||
-           !readPositiveInt("Has donated before? 1. Yes  2. No: ", hasDonated))
+        int bloodPoints = donor->bloodGroup == request->bloodGroup ? 50 : 30;
+        int donationPoints = donor->hasDonated ? donor->daysSinceDonation / 6 : 30;
+        if (donationPoints > 30) donationPoints = 30;
+        int distancePoints = 20 - distance;
+        if (distancePoints < 0) distancePoints = 0;
+        return bloodPoints + donationPoints + distancePoints;
+    }
+
+    void registerDonor()
+    {
+        int id, donated, days = -1;
+        string name, bg, location, contact;
+
+        if (!readNumber("Donor ID: ", id) || !readText("Name: ", name) ||
+            !readText("Blood Group: ", bg) || !readText("Location: ", location) ||
+            !readText("Contact: ", contact) ||
+            !readNumber("Donated Before? 1.Yes 2.No: ", donated))
             return;
 
-        if(name.empty() || district.empty() || contact.empty() ||
-           !validBloodGroup(group) || (hasDonated != 1 && hasDonated != 2))
+        bg = upper(bg);
+        int locationIndex = graph.getIndex(location);
+
+        if (name.empty() || contact.empty() || !validGroup(bg) ||
+            locationIndex == -1 || (donated != 1 && donated != 2) ||
+            donors.findDonor(id) != NULL)
         {
-            cout << "Invalid donor details. Donor was not registered.\n";
+            cout << "Invalid donor details or duplicate ID.\n";
             return;
         }
-        if(hasDonated == 1 &&
-           !readPositiveInt("Days since last donation: ", days, true))
+
+        if (donated == 1 && !readNumber("Days Since Last Donation: ", days, true))
             return;
-        if(!donors.add(id, name, group, district, contact, days))
-        {
-            cout << "That donor ID already exists.\n";
-            return;
-        }
-        cout << "Donor registered.\n";
+
+        Donor temporary(id, name, bg, graph.getLocation(locationIndex), contact, days);
+        if (!saveDonor(&temporary)) { cout << "Failed to save donor.\n"; return; }
+
+        Donor* donor = donors.addDonor(id, name, bg, graph.getLocation(locationIndex), contact, days);
+        bst.addDonor(donor);
+        cout << "Donor registered successfully!\n";
     }
 
     void createRequest()
     {
         int id, units, urgencyChoice;
-        string group, hospital, district;
-        if(!readPositiveInt("Request ID: ", id) ||
-           !readLine("Required blood group: ", group) ||
-           !readPositiveInt("Units required: ", units) ||
-           !readLine("Hospital: ", hospital) ||
-           !readLine("District: ", district))
+        string bg, hospital, location;
+
+        if (!readNumber("Request ID: ", id) ||
+            !readText("Required Blood Group: ", bg) ||
+            !readNumber("Units Required: ", units) ||
+            !readText("Hospital: ", hospital) ||
+            !readText("Location: ", location) ||
+            !readNumber("Urgency 1.Critical 2.Urgent 3.Normal: ", urgencyChoice))
             return;
-        if(!validBloodGroup(group) || hospital.empty() || district.empty())
+
+        bg = upper(bg);
+        int locationIndex = graph.getIndex(location);
+
+        if (!validGroup(bg) || hospital.empty() || locationIndex == -1 ||
+            urgencyChoice < 1 || urgencyChoice > 3 || requests.find(id) != NULL)
         {
-            cout << "Invalid request details. Request was not created.\n";
+            cout << "Invalid request details.\n";
             return;
         }
-        cout << "Urgency: 1. Critical  2. Urgent  3. Normal\n";
-        if(!readPositiveInt("Choose urgency: ", urgencyChoice))
-            return;
-        if(urgencyChoice < 1 || urgencyChoice > 3)
-        {
-            cout << "Invalid urgency level.\n";
-            return;
-        }
-        const char* levels[] = {"Critical", "Urgent", "Normal"};
-        Request* request = requests.add(id, group, units,
-                                        levels[urgencyChoice - 1],
-                                        hospital, district);
-        if(request == NULL)
-        {
-            cout << "That request ID already exists.\n";
-            return;
-        }
-        requestQueues.enqueue(request);
-        cout << "Request created and added to the "
-             << request->urgency << " queue.\n";
+
+        string levels[3] = {"Critical", "Urgent", "Normal"};
+        Request temporary(id, bg, graph.getLocation(locationIndex), hospital,
+                          levels[urgencyChoice - 1], units);
+        if (!saveRequest(&temporary)) { cout << "Failed to save request.\n"; return; }
+
+        Request* request = requests.add(id, bg, graph.getLocation(locationIndex),
+                                        hospital, levels[urgencyChoice - 1], units);
+        requestQueue.enqueue(request);
+        cout << "Blood request created successfully!\n";
     }
 
-    void processNextRequest()
+    bool findMatches(Request* request)
     {
-        Request* request = requestQueues.dequeue();
-        if(request == NULL)
+        matches.clear();
+        activeRequestID = 0;
+
+        int distances[Graph::MAX];
+        int parent[Graph::MAX];
+
+        if (!graph.dijkstra(request->location, distances, parent))
         {
-            cout << "There are no pending requests.\n";
+            cout << "Invalid request location.\n";
+            return false;
+        }
+
+        RankingBST ranking;
+
+        for (int i = 0; i < 8; i++)
+        {
+            if (!compatible(GROUPS[i], request->bloodGroup)) continue;
+
+            CandidateList candidates;
+            bst.searchAllLocations(GROUPS[i], candidates);
+
+            for (CandidateNode* temp = candidates.getHead(); temp != NULL; temp = temp->next)
+            {
+                Donor* donor = temp->donor;
+                int index = graph.getIndex(donor->location);
+
+                if (donor->available &&
+                    (!donor->hasDonated || donor->daysSinceDonation >= donationGap) &&
+                    index != -1 && distances[index] != Graph::INF)
+                {
+                    int distance = distances[index];
+                    int score = calculateScore(donor, request, distance);
+                    string route = graph.getPath(parent, index);
+                    ranking.add(donor, score, distance,
+                                donor->bloodGroup == request->bloodGroup, route);
+                }
+            }
+        }
+
+        ranking.writeResults(matches);
+
+        if (matches.size() == 0)
+        {
+            cout << "No eligible compatible donors found.\n";
+            return false;
+        }
+
+        if (!changeStatus(request, "In-Progress"))
+        {
+            cout << "Unable to update request status.\n";
+            matches.clear();
+            return false;
+        }
+
+        saveMatches(request);
+        activeRequestID = request->id;
+
+        cout << "\n===== MATCHING RESULTS =====\n";
+        cout << "Request ID: " << request->id << endl;
+        cout << "Blood Group: " << request->bloodGroup << endl;
+        matches.display();
+
+        for (MatchNode* temp = matches.getHead(); temp != NULL; temp = temp->next)
+            notifications.enqueue(request->id, temp->donor->id);
+
+        return true;
+    }
+
+    // tries every pending request once, so one request with no donors
+    // cannot block the others (no starvation)
+    void processRequest()
+    {
+        Request* skipped[1000];
+        int skippedCount = 0;
+        bool matched = false;
+        Request* request;
+
+        while (skippedCount < 1000 && (request = requestQueue.dequeue()) != NULL)
+        {
+            if (findMatches(request)) { matched = true; break; }
+            skipped[skippedCount++] = request;
+        }
+
+        for (int i = 0; i < skippedCount; i++) requestQueue.enqueue(skipped[i]);
+
+        if (!matched)
+            cout << (skippedCount == 0 ? "No pending requests.\n"
+                                       : "No pending request has eligible donors.\n");
+    }
+
+    void selectDonorForPickup()
+    {
+        if (activeRequestID == 0) { cout << "Run donor matching first.\n"; return; }
+
+        Request* request = requests.find(activeRequestID);
+        if (request == NULL || request->status != "In-Progress")
+        {
+            cout << "Request is not in progress.\n";
             return;
         }
-        runMatching(request);
+
+        int donorID;
+        if (!readNumber("Enter Donor ID: ", donorID)) return;
+
+        for (MatchNode* temp = matches.getHead(); temp != NULL; temp = temp->next)
+        {
+            Donor* donor = temp->donor;
+            if (donor->id != donorID) continue;
+
+            if (!donor->available ||
+                (donor->hasDonated && donor->daysSinceDonation < donationGap) ||
+                !compatible(donor->bloodGroup, request->bloodGroup))
+            {
+                cout << "Donor is no longer eligible.\n";
+                return;
+            }
+
+            int oldDonor = request->selectedDonorID;
+            request->selectedDonorID = donorID;
+
+            if (!saveStatus(request))
+            {
+                request->selectedDonorID = oldDonor;
+                cout << "Failed to save donor selection.\n";
+                return;
+            }
+
+            cout << "\n===== BLOOD PICKUP =====\n";
+            cout << "Request ID: " << request->id;
+            cout << "\nHospital: " << request->hospital;
+            cout << "\nSelected Donor: " << donor->name;
+            cout << "\nBlood Group: " << donor->bloodGroup;
+            cout << "\nContact: " << donor->contact;
+            cout << "\nDistance: " << temp->distance << " km";
+            cout << "\nShortest Route: " << temp->route;
+            cout << "\nSelection saved successfully!\n";
+            cout << "Confirm consent and eligibility with the donor separately.\n";
+            return;
+        }
+        cout << "Donor not found in matching results.\n";
     }
 
     void updateAvailability()
     {
         int id, choice;
-        if(!readPositiveInt("Donor ID: ", id))
+        if (!readNumber("Donor ID: ", id) ||
+            !readNumber("1.Available 2.Unavailable: ", choice))
             return;
-        Donor* donor = donors.find(id);
-        if(donor == NULL)
+
+        Donor* donor = donors.findDonor(id);
+        if (donor == NULL || (choice != 1 && choice != 2))
         {
-            cout << "Donor not found.\n";
+            cout << "Invalid donor or option.\n";
             return;
         }
-        cout << "1. Available  2. Unavailable\n";
-        if(!readPositiveInt("Choose status: ", choice))
+
+        sqlite3_stmt* statement = NULL;
+        if (!database.prepare("UPDATE Donors SET available = ? WHERE donor_id = ?;", statement))
             return;
-        if(choice != 1 && choice != 2)
-        {
-            cout << "Invalid availability option.\n";
-            return;
-        }
+
+        sqlite3_bind_int(statement, 1, choice == 1);
+        sqlite3_bind_int(statement, 2, id);
+        bool success = sqlite3_step(statement) == SQLITE_DONE;
+        sqlite3_finalize(statement);
+
+        if (!success) { cout << "Database update failed.\n"; return; }
+
         donor->available = choice == 1;
+
+        if (!donor->available)
+        {
+            sqlite3_stmt* clearStatement = NULL;
+            if (database.prepare(
+                "UPDATE BloodRequests SET selected_donor_id = NULL WHERE selected_donor_id = ?;",
+                clearStatement))
+            {
+                sqlite3_bind_int(clearStatement, 1, id);
+                sqlite3_step(clearStatement);
+                sqlite3_finalize(clearStatement);
+            }
+            requests.clearSelectedDonor(id);
+        }
         cout << "Availability updated.\n";
     }
 
-    void changeRequestStatus()
+    void updateRequestStatus()
     {
         int id, choice;
-        if(!readPositiveInt("Request ID: ", id))
+        if (!readNumber("Request ID: ", id) ||
+            !readNumber("1.Pending 2.In-Progress 3.Fulfilled 4.Expired: ", choice))
             return;
+
         Request* request = requests.find(id);
-        if(request == NULL)
+        if (request == NULL || choice < 1 || choice > 4)
         {
-            cout << "Request not found.\n";
+            cout << "Invalid request or status.\n";
             return;
         }
-        cout << "1. Pending  2. In-Progress  3. Fulfilled  4. Expired\n";
-        if(!readPositiveInt("New status: ", choice))
-            return;
-        const char* statuses[] = {
-            "Pending", "In-Progress", "Fulfilled", "Expired"
-        };
-        if(choice < 1 || choice > 4)
-        {
-            cout << "Invalid status.\n";
-            return;
-        }
-        changeStatus(request, statuses[choice - 1], true);
-        cout << "Request status updated to " << request->status << ".\n";
+
+        string statuses[4] = {"Pending", "In-Progress", "Fulfilled", "Expired"};
+        if (changeStatus(request, statuses[choice - 1]))
+            cout << "Request status updated.\n";
+        else
+            cout << "Status update failed.\n";
     }
 
-    void undoStatusChange()
+    void undoStatus()
     {
-        StatusChange change(NULL, "", "");
-        if(!statusHistory.pop(change))
+        Request* request = NULL;
+        string previousStatus;
+        int previousDonor = -1;
+
+        if (!statusHistory.pop(request, previousStatus, previousDonor))
         {
-            cout << "There is no status change to undo.\n";
+            cout << "Nothing to undo.\n";
             return;
         }
-        changeStatus(change.request, change.previousStatus, false);
-        cout << "Request " << change.request->id << " restored to "
-             << change.previousStatus << ".\n";
+        if (request == NULL) return;
+
+        string currentStatus = request->status;
+        int currentDonor = request->selectedDonorID;
+
+        if (request->queued) requestQueue.remove(request);
+        request->status = previousStatus;
+
+        Donor* donor = donors.findDonor(previousDonor);
+        if (donor != NULL && donor->available &&
+            (!donor->hasDonated || donor->daysSinceDonation >= donationGap) &&
+            compatible(donor->bloodGroup, request->bloodGroup))
+            request->selectedDonorID = previousDonor;
+        else
+            request->selectedDonorID = -1;
+
+        if (previousStatus == "Pending") requestQueue.enqueue(request);
+
+        if (!saveStatus(request))
+        {
+            if (request->queued) requestQueue.remove(request);
+            request->status = currentStatus;
+            request->selectedDonorID = currentDonor;
+            if (currentStatus == "Pending") requestQueue.enqueue(request);
+            cout << "Undo failed.\n";
+            return;
+        }
+        cout << "Status restored to " << previousStatus << endl;
     }
 
     void recordDonation()
     {
         int id;
         string date;
-        if(!readPositiveInt("Donor ID: ", id) ||
-           !readLine("Donation date (for example 2026-12-17): ", date))
+
+        if (!readNumber("Donor ID: ", id) ||
+            !readText("Donation Date YYYY-MM-DD: ", date))
             return;
-        Donor* donor = donors.find(id);
-        if(donor == NULL || date.empty())
+
+        Donor* donor = donors.findDonor(id);
+        if (donor == NULL || !validDate(date) || daysBetween(date) < 0)
         {
-            cout << "Donor not found or date is empty.\n";
+            cout << "Invalid donor or donation date.\n";
             return;
         }
+
+        if (!database.execute("BEGIN TRANSACTION;")) return;
+
+        sqlite3_stmt* statement = NULL;
+        bool success = database.prepare(
+            "INSERT INTO DonationHistory (donor_id, donation_date) VALUES (?, ?);", statement);
+
+        if (success)
+        {
+            sqlite3_bind_int(statement, 1, id);
+            bindText(statement, 2, date);
+            success = sqlite3_step(statement) == SQLITE_DONE;
+            sqlite3_finalize(statement);
+        }
+
+        if (success)
+            success = database.prepare(
+                "UPDATE Donors SET days_since_donation = ? WHERE donor_id = ?;", statement);
+
+        if (success)
+        {
+            sqlite3_bind_int(statement, 1, daysBetween(date));
+            sqlite3_bind_int(statement, 2, id);
+            success = sqlite3_step(statement) == SQLITE_DONE;
+            sqlite3_finalize(statement);
+        }
+
+        if (!success)
+        {
+            database.execute("ROLLBACK;");
+            cout << "Donation could not be saved.\n";
+            return;
+        }
+
+        if (!database.execute("COMMIT;")) return;
+
         donor->addDonation(date);
-        cout << "Donation recorded. Eligibility gap starts from zero days.\n";
-    }
-
-    void recordDonorResponse()
-    {
-        int requestId, donorId, choice;
-        if(!readPositiveInt("Request ID: ", requestId) ||
-           !readPositiveInt("Donor ID: ", donorId))
-            return;
-
-        Request* request = requests.find(requestId);
-        if(request == NULL || requestId != activeRequestId ||
-           !matches.containsDonor(donorId))
-        {
-            cout << "That donor is not in the current request's match list.\n";
-            return;
-        }
-        cout << "1. Accept  2. Decline\n";
-        if(!readPositiveInt("Donor response: ", choice))
-            return;
-        if(choice != 1 && choice != 2)
-        {
-            cout << "Invalid response.\n";
-            return;
-        }
-
-        if(choice == 1)
-        {
-            request->recordResponse(donorId, "Accepted");
-            notifications.remove(requestId, donorId);
-            cout << "Donor acceptance recorded.\n";
-            return;
-        }
-
-        request->recordResponse(donorId, "Declined");
-        notifications.remove(requestId, donorId);
-        matches.removeDonor(donorId);
-        cout << "Donor decline recorded and donor removed from results.\n";
-        if(matches.size() == 0)
-            changeStatus(request, "Pending", true);
-    }
-
-    void showMatchPage()
-    {
-        if(activeRequestId == 0)
-        {
-            cout << "Run a match before paging results.\n";
-            return;
-        }
-        matches.displayPage();
+        donor->daysSinceDonation = daysBetween(date);
+        cout << "Donation recorded successfully.\n";
     }
 
 public:
-    LifeLink() : minimumDonationGap(90), activeRequestId(0) {}
+    LifeLink(Database& db) : database(db)
+    {
+        donationGap = 90;
+        activeRequestID = 0;
+
+        string locations[] = {"H-8", "I-8", "I-9", "I-10", "G-8", "G-9", "G-10",
+                              "F-8", "F-9", "F-10", "Rawalpindi"};
+        for (int i = 0; i < 11; i++) graph.addLocation(locations[i]);
+
+        graph.addEdge("H-8", "I-8", 3);
+        graph.addEdge("H-8", "G-8", 5);
+        graph.addEdge("H-8", "I-9", 4);
+        graph.addEdge("I-8", "I-9", 3);
+        graph.addEdge("I-9", "I-10", 3);
+        graph.addEdge("I-8", "Rawalpindi", 6);
+        graph.addEdge("G-8", "G-9", 3);
+        graph.addEdge("G-9", "G-10", 3);
+        graph.addEdge("G-9", "I-9", 4);
+        graph.addEdge("F-8", "F-9", 3);
+        graph.addEdge("F-9", "F-10", 3);
+        graph.addEdge("F-9", "G-9", 4);
+        graph.addEdge("G-8", "F-8", 3);
+        graph.addEdge("G-10", "I-10", 5);
+
+        loadData();
+    }
+
+    // website mode: print ONLY json, then exit
+    int matchJson(int id)
+    {
+        Request* request = requests.find(id);
+        if (request == NULL)
+        {
+            cout << "{\"error\":\"Request not found\"}\n";
+            return 2;
+        }
+        if (request->status != "Pending" && request->status != "In-Progress")
+        {
+            cout << "{\"error\":\"Request is not open\"}\n";
+            return 2;
+        }
+
+        ostringstream hidden;
+        streambuf* old = cout.rdbuf(hidden.rdbuf());
+        bool ok = findMatches(request);
+        cout.rdbuf(old);
+
+        if (!ok)
+        {
+            cout << "{\"requestId\":" << id << ",\"matches\":[]}\n";
+            return 0;
+        }
+        matches.exportJson(id);
+        return 0;
+    }
 
     void run()
     {
-        srand(static_cast<unsigned int>(time(NULL)));
         int choice = 0;
+
         do
         {
-            cout << "\n========== LifeLink ==========\n"
-                 << "1. Register donor\n"
-                 << "2. View donors\n"
-                 << "3. Create blood request\n"
-                 << "4. View urgency queues\n"
-                 << "5. Match next request\n"
-                 << "6. Next results page\n"
-                 << "7. Previous results page\n"
-                 << "8. Remove donor who declined\n"
-                 << "9. Update donor availability\n"
-                 << "10. Change request status\n"
-                 << "11. Undo last status change\n"
-                 << "12. View requests\n"
-                 << "13. Send next notification\n"
-                 << "14. Record donation\n"
-                 << "15. View donor donation history\n"
-                 << "16. View status history\n"
-                 << "17. Change minimum donation gap\n"
-                 << "18. Export current matches as JSON\n"
-                 << "19. Compress backup with Huffman coding\n"
-                 << "20. Restore Huffman backup\n"
-                 << "21. Record donor response\n"
-                 << "22. Exit\n";
-            if(!readPositiveInt("Choose: ", choice))
-                break;
+            cout << "\n========== LifeLink ==========\n";
+            cout << "1. Register Donor\n2. View Donors\n3. Create Blood Request\n";
+            cout << "4. View Request Queue\n5. Match Next Request\n6. Next Results Page\n";
+            cout << "7. Previous Results Page\n8. Remove Declined Donor\n";
+            cout << "9. Update Donor Availability\n10. Change Request Status\n";
+            cout << "11. Undo Status Change\n12. View All Requests\n";
+            cout << "13. Send Next Notification\n14. Record Donation\n";
+            cout << "15. View Donation History\n16. View Status History\n";
+            cout << "17. Set Donation Gap\n18. Export Results as JSON\n";
+            cout << "19. Compress Backup\n20. Restore Backup\n";
+            cout << "21. View Graph\n22. Run Dijkstra\n";
+            cout << "23. Select Donor for Blood Pickup\n24. Exit\n";
 
-            switch(choice)
+            if (!readNumber("Enter Choice: ", choice)) break;
+
+            switch (choice)
             {
-                case 1: createDonor(); break;
-                case 2: donors.display(); break;
+                case 1: registerDonor(); break;
+                case 2: donors.displayDonors(); break;
                 case 3: createRequest(); break;
-                case 4: requestQueues.display(); break;
-                case 5: processNextRequest(); break;
+                case 4: requestQueue.display(); break;
+                case 5: processRequest(); break;
                 case 6: matches.nextPage(); break;
                 case 7: matches.previousPage(); break;
                 case 8:
                 {
                     int id;
-                    if(readPositiveInt("Declining donor ID: ", id))
-                    {
-                        if(matches.removeDonor(id))
-                            cout << "Donor removed from the current result list.\n";
-                        else
-                            cout << "Donor is not in the current result list.\n";
-                    }
+                    if (readNumber("Declining Donor ID: ", id))
+                        cout << (matches.remove(id) ? "Donor removed from results.\n"
+                                                    : "Donor not found.\n");
                     break;
                 }
                 case 9: updateAvailability(); break;
-                case 10: changeRequestStatus(); break;
-                case 11: undoStatusChange(); break;
+                case 10: updateRequestStatus(); break;
+                case 11: undoStatus(); break;
                 case 12: requests.display(); break;
                 case 13:
-                    if(!notifications.sendNext())
-                        cout << "No notifications are waiting.\n";
+                    if (!notifications.sendNext()) cout << "No pending notifications.\n";
                     break;
                 case 14: recordDonation(); break;
                 case 15:
                 {
                     int id;
-                    if(readPositiveInt("Donor ID: ", id))
-                        donors.displayDonationHistory(id);
+                    if (readNumber("Donor ID: ", id)) donors.displayHistory(id);
                     break;
                 }
                 case 16: statusHistory.display(); break;
                 case 17:
                 {
                     int gap;
-                    if(readPositiveInt("Minimum donation gap in days: ", gap))
+                    if (readNumber("Minimum Donation Gap: ", gap, true))
                     {
-                        minimumDonationGap = gap;
-                        cout << "Minimum gap set to " << minimumDonationGap
-                             << " days.\n";
+                        donationGap = gap;
+                        cout << "Donation gap updated.\n";
                     }
                     break;
                 }
                 case 18:
-                    if(activeRequestId == 0)
-                        cout << "Run a match before exporting results.\n";
-                    else
-                        matches.writeJson(activeRequestId);
+                    if (activeRequestID == 0) cout << "Run matching first.\n";
+                    else matches.exportJson(activeRequestID);
                     break;
                 case 19:
                 case 20:
                 {
                     string inputPath, outputPath;
-                    if(!readLine("Input file path: ", inputPath) ||
-                       !readLine("Output file path: ", outputPath))
+                    if (!readText("Input File: ", inputPath) ||
+                        !readText("Output File: ", outputPath))
                         break;
-                    if(choice == 19)
-                        HuffmanBackup::compress(inputPath, outputPath);
-                    else
-                        HuffmanBackup::decompress(inputPath, outputPath);
+
+                    if (outputPath == "../database/lifelink.db" ||
+                        outputPath == "database/lifelink.db")
+                    {
+                        cout << "Cannot overwrite active database.\n";
+                        break;
+                    }
+
+                    bool success = choice == 19 ? Huffman::compress(inputPath, outputPath)
+                                                : Huffman::decompress(inputPath, outputPath);
+                    cout << (success ? "Backup operation successful.\n"
+                                     : "Backup operation failed.\n");
                     break;
                 }
-                case 21: recordDonorResponse(); break;
-                case 22: cout << "Thank you for using LifeLink.\n"; break;
-                default: cout << "Choose a number from 1 to 22.\n";
+                case 21: graph.displayGraph(); break;
+                case 22:
+                {
+                    string source;
+                    if (readText("Source Location: ", source)) graph.displayDistances(source);
+                    break;
+                }
+                case 23: selectDonorForPickup(); break;
+                case 24: cout << "Thank you for using LifeLink!\n"; break;
+                default: cout << "Invalid Choice.\n";
             }
-        } while(choice != 22);
+        } while (choice != 24);
     }
 };
 
-int main()
+int main(int argc, char** argv)
 {
-    LifeLink application;
-    application.run();
+    string dbPath = "../database/lifelink.db";
+    int matchId = 0;
+
+    for (int i = 1; i < argc; i++)
+    {
+        string arg = argv[i];
+        if (arg == "--db" && i + 1 < argc) dbPath = argv[++i];
+        else if (arg == "--match" && i + 1 < argc) matchId = atoi(argv[++i]);
+    }
+
+    Database database;
+    if (!database.connect(dbPath, matchId > 0)) return 1;
+    LifeLink app(database);
+    if (matchId > 0) return app.matchJson(matchId);
+    app.run();
     return 0;
 }
